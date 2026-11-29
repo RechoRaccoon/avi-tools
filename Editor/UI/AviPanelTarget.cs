@@ -13,6 +13,8 @@ namespace AviTools
     public sealed class AviPanelTarget : ScriptableObject
     {
         const float k_PopupWidth = 300f;
+        const float k_TopOffset = 28f;
+        const float k_BottomOffset = 15f;
 
         static AviPanelTarget s_Instance;
         static EditorWindow s_Popup;
@@ -99,7 +101,9 @@ namespace AviTools
             var area = sv.position;
             var current = s_Popup.position;
             float width = first ? k_PopupWidth : Mathf.Clamp(current.width, 200f, Mathf.Max(200f, area.width * 0.6f));
-            var target = new Rect(area.xMax - width, area.y, width, area.height);
+            // A utility window's frame (its own title row and border) sits outside the rect it is given: shifted so the
+            // title row lines up with the Scene tab and the bottom edge with the bottom of the Scene view.
+            var target = new Rect(area.xMax - width, area.y + k_TopOffset, width, area.height - k_TopOffset + k_BottomOffset);
             if (Vector2.Distance(current.position, target.position) < 1f && Vector2.Distance(current.size, target.size) < 1f) return;
             s_Popup.position = target;
         }
