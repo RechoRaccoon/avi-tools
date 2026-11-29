@@ -62,10 +62,12 @@ namespace AviTools
             m_Blend.style.marginRight = 4;
             m_Blend.RegisterValueChangedCallback(e => { if (m_Doc != null) LayerOps.SetBlend(m_Doc, m_Doc.Active, (LayerBlend)e.newValue); });
             foot.Add(m_Blend);
-            foot.Add(OpacityBlock());
             var spacer = new VisualElement();
             spacer.style.flexGrow = 1;
             foot.Add(spacer);
+            var opacity = OpacityBlock();
+            opacity.style.marginRight = 2;
+            foot.Add(opacity);
             m_Delete = UIUtil.IconButton(Icons.BuiltIn("TreeEditor.Trash"), "Delete layer", () => { if (m_Doc != null) LayerOps.Delete(m_Doc); }, "-");
             m_Delete.style.marginRight = 0;
             foot.Add(m_Delete);
