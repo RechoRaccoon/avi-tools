@@ -59,10 +59,8 @@ code{{background:#2a2a2a;padding:2px 6px;border-radius:3px;word-break:break-all}
 a{{color:#7fb3ff}}
 </style></head><body>
 <h1>Avi Tools</h1>
-<p>Scene view texture painting, polygon selection and posing tools for VRChat avatars in Unity.</p>
 <p><a class="button" href="{vcc_link}">Add to VRChat Creator Companion</a></p>
-<p>If the button doesn't open VCC, open VCC › Settings › Packages › Add Repository and paste:<br><code>{listing['url']}</code></p>
-<p><a href="https://github.com/{repo}">Source and instructions on GitHub</a></p>
+<p><code>{listing['url']}</code></p>
 </body></html>"""
 with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
     f.write(html)

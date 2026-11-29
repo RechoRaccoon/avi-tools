@@ -20,7 +20,5 @@
     "type": "git",
     "url": "https://github.com/RechoRaccoon/avi-tools.git"
   },
-  "documentationUrl": "https://github.com/RechoRaccoon/avi-tools#readme",
-  "changelogUrl": "https://github.com/RechoRaccoon/avi-tools/blob/main/CHANGELOG.md",
   "vpmDependencies": {}
 }

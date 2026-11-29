@@ -55,10 +55,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES=$(python3 .github/scripts/changelog_section.py "${{ steps.version.outputs.version }}")
           gh release create "v${{ steps.version.outputs.version }}" "$ZIP" \
             --title "Avi Tools ${{ steps.version.outputs.version }}" \
-            --notes "$NOTES"
+            --generate-notes
 
   listing:
     needs: [release]
@@ -77,6 +76,8 @@ jobs:
         run: python3 .github/scripts/build_listing.py site
 
       - uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
