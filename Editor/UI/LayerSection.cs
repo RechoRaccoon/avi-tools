@@ -25,7 +25,7 @@ namespace AviTools
             m_List = new ListView(m_View, k_Row, MakeItem, BindItem)
             {
                 reorderable = true,
-                reorderMode = ListViewReorderMode.Animated,
+                reorderMode = ListViewReorderMode.Simple,   // drag rows to reorder, without a handle column
                 selectionType = SelectionType.Single,
                 showBorder = true,
             };
@@ -153,20 +153,17 @@ namespace AviTools
             row.style.height = k_Row;
             row.style.paddingLeft = 2;
 
-            var eye = new Button { name = "eye", tooltip = "Show / hide" };
-            eye.style.width = 20;
-            eye.style.height = 20;
-            eye.style.marginLeft = eye.style.marginRight = 0;
-            eye.style.paddingLeft = eye.style.paddingRight = eye.style.paddingTop = eye.style.paddingBottom = 0;
-            eye.style.backgroundColor = new StyleColor(StyleKeyword.Null);
-            eye.style.borderTopWidth = eye.style.borderBottomWidth = eye.style.borderLeftWidth = eye.style.borderRightWidth = 0;
-            var eyeImg = new Image { pickingMode = PickingMode.Ignore };
-            eyeImg.style.width = eyeImg.style.height = 16;
-            eye.Add(eyeImg);
-            eye.clicked += () =>
+            // A plain icon, not a Button: a button draws its own box behind the eye on the selected row.
+            var eye = new Image { name = "eye", tooltip = "Show / hide", scaleMode = ScaleMode.ScaleToFit };
+            eye.style.width = eye.style.height = 16;
+            eye.style.marginLeft = 2;
+            eye.style.marginRight = 2;
+            eye.RegisterCallback<PointerDownEvent>(e =>
             {
+                if (e.button != 0) return;
                 if (m_Doc != null && eye.userData is PaintLayer l) LayerOps.SetVisible(m_Doc, l, !l.visible);
-            };
+                e.StopPropagation();
+            });
             row.Add(eye);
 
             var thumb = new Image { name = "thumb", scaleMode = ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
@@ -210,9 +207,9 @@ namespace AviTools
         {
             if (index < 0 || index >= m_View.Count) return;
             var layer = m_View[index];
-            var eye = row.Q<Button>("eye");
+            var eye = row.Q<Image>("eye");
             eye.userData = layer;
-            eye.Q<Image>().image = Icons.BuiltIn(layer.visible ? "animationvisibilitytoggleon" : "animationvisibilitytoggleoff");
+            eye.image = Icons.BuiltIn(layer.visible ? "animationvisibilitytoggleon" : "animationvisibilitytoggleoff");
             row.Q<Image>("thumb").image = layer.rt;
             row.Q<Label>("name").text = layer.name;
             row.Q<TextField>("rename").userData = layer;
