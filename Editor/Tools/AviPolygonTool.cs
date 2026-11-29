@@ -5,8 +5,8 @@ using UnityEngine;
 namespace AviTools
 {
     /// <summary>
-    /// Select whole connected parts of the avatar, like Blender's "select linked" (L). Click or drag across parts to
-    /// select them; start on a selected part to deselect instead. L / Shift+L select / deselect the part under the
+    /// Select whole connected parts of the avatar, like Blender's "select linked" (L). A click selects only the part
+    /// under it (dragging adds the parts it crosses); Shift+click adds a part, or removes it when already selected. L / Shift+L select / deselect the part under the
     /// pointer. Everything else is dimmed and painting stays inside the selection.
     /// </summary>
     public sealed class AviPolygonTool : AviTool
@@ -45,9 +45,19 @@ namespace AviTools
                     if (RaycastClick(e.mousePosition, out var hit))
                     {
                         var mesh = AvatarSession.Meshes[hit.mesh];
-                        m_DragSelects = !PolySelection.IsSelected(mesh, hit.triangle);
                         m_Dragged.Clear();
                         PolySelection.BeginGroup();
+                        if (e.shift)
+                        {
+                            // Shift: add the part, or take it away when it is already selected.
+                            m_DragSelects = !PolySelection.IsSelected(mesh, hit.triangle);
+                        }
+                        else
+                        {
+                            // A plain click selects only this part.
+                            m_DragSelects = true;
+                            PolySelection.Clear();
+                        }
                         Apply(mesh, hit.triangle);
                         GUIUtility.hotControl = id;
                     }
