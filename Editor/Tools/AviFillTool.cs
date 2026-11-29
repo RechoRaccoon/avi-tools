@@ -43,7 +43,7 @@ namespace AviTools
                 case EventType.MouseDown:
                     if (e.button != 0 || e.alt) break;
                     if (PickAvatarIfNone(e)) break;
-                    if (Raycast(e.mousePosition, out var hit))
+                    if (RaycastClick(e.mousePosition, out var hit))
                     {
                         var mesh = AvatarSession.Meshes[hit.mesh];
                         var mat = mesh.MaterialOf(mesh.SubmeshOf(hit.triangle));

@@ -78,5 +78,19 @@ namespace AviTools
 
         protected static bool Raycast(Vector2 guiPoint, out MeshHit hit) =>
             AvatarSession.Raycast(HandleUtility.GUIPointToWorldRay(guiPoint), out hit);
+
+        /// <summary>
+        /// A ray cast for a click: when it misses but Unity sees a renderer of the avatar under the pointer, the
+        /// avatar's renderers are read again (something was added or swapped unnoticed) and the cast is retried.
+        /// </summary>
+        protected static bool RaycastClick(Vector2 guiPoint, out MeshHit hit)
+        {
+            if (Raycast(guiPoint, out hit)) return true;
+            var avatar = AvatarSession.Avatar;
+            var go = avatar != null ? HandleUtility.PickGameObject(guiPoint, false) : null;
+            if (go == null || !go.transform.IsChildOf(avatar)) return false;
+            AvatarSession.MarkDirty();
+            return Raycast(guiPoint, out hit);
+        }
     }
 }

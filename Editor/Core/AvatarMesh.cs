@@ -120,7 +120,7 @@ namespace AviTools
             if (Skinned != null)
             {
                 Skinned.BakeMesh(m_Baked, true);
-                Matrix = Matrix4x4.TRS(t.position, t.rotation, Vector3.one);
+                Matrix = BakeMatrix(t);
                 m_Baked.GetVertices(m_Scratch);
             }
             else
@@ -134,6 +134,37 @@ namespace AviTools
             var m = Matrix;
             for (int i = 0; i < n; i++) WorldVertices[i] = m.MultiplyPoint3x4(m_Scratch[i]);
             return true;
+        }
+
+        int m_BakeSpace = -1;   // 0: baked with the transform's scale, 1: without it
+
+        /// <summary>
+        /// Where the baked skinned mesh sits in the world. Whether the bake already holds the renderer's scale depends
+        /// on how the model was imported (props with a scaled transform, like a tail at scale 100 under a 0.01 parent,
+        /// differ from the body), so the first bake picks whichever placement lands on the renderer's own bounds.
+        /// </summary>
+        Matrix4x4 BakeMatrix(Transform t)
+        {
+            var unscaled = Matrix4x4.TRS(t.position, t.rotation, Vector3.one);
+            var scaled = t.localToWorldMatrix;
+            if (m_BakeSpace < 0)
+            {
+                var b = m_Baked.bounds;
+                var target = Skinned.bounds;
+                float Score(Matrix4x4 m)
+                {
+                    var wb = GeometryUtility.CalculateBounds(new[]
+                    {
+                        b.min, b.max, new Vector3(b.min.x, b.min.y, b.max.z), new Vector3(b.min.x, b.max.y, b.min.z),
+                        new Vector3(b.max.x, b.min.y, b.min.z), new Vector3(b.min.x, b.max.y, b.max.z),
+                        new Vector3(b.max.x, b.min.y, b.max.z), new Vector3(b.max.x, b.max.y, b.min.z),
+                    }, m);
+                    return (wb.center - target.center).magnitude + (wb.size - target.size).magnitude;
+                }
+                bool uniformOne = (t.lossyScale - Vector3.one).sqrMagnitude < 1e-6f;
+                m_BakeSpace = uniformOne || Score(unscaled) <= Score(scaled) ? 0 : 1;
+            }
+            return m_BakeSpace == 0 ? unscaled : scaled;
         }
 
         /// <summary>

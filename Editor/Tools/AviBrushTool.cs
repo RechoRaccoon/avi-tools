@@ -44,8 +44,8 @@ namespace AviTools
                     if (PickAvatarIfNone(e)) break;
                     PaintSettings.Erase = Erasing;
                     GUIUtility.hotControl = id;
+                    m_HasHover = RaycastClick(e.mousePosition, out m_Hover);
                     Strokes.Begin3D(sv.camera);
-                    m_HasHover = Raycast(e.mousePosition, out m_Hover);
                     if (m_HasHover)
                     {
                         var mesh = AvatarSession.Meshes[m_Hover.mesh];
