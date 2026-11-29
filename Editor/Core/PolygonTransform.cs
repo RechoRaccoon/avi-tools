@@ -8,8 +8,8 @@ namespace AviTools
 {
     /// <summary>
     /// Moves, rotates and scales the selected polygons with Unity's Transform handle. The first drag swaps in an
-    /// editable copy of the mesh (the original asset is never touched); every drag is one step of Unity's undo and
-    /// of the selection panel's history.
+    /// editable copy of the mesh (the original asset is never touched); every drag is one step of Unity's undo (through
+    /// <see cref="PolygonTransformProxy"/>, since Unity's undo doesn't keep mesh vertices) and of the selection panel's history.
     /// </summary>
     [InitializeOnLoad]
     public static class PolygonTransform
@@ -29,6 +29,26 @@ namespace AviTools
         }
 
         static readonly List<Edit> s_Edits = new List<Edit>();
+
+        // Finished drags, oldest first. Unity's undo moves the proxy's step number; the meshes follow it.
+        sealed class Done { public int serial; public List<Edit> edits; }
+        static readonly List<Done> s_Done = new List<Done>();
+        static int s_Applied;
+        static int s_NextSerial = 1;
+        static PolygonTransformProxy s_Proxy;
+
+        static PolygonTransformProxy Proxy
+        {
+            get
+            {
+                if (s_Proxy == null)
+                {
+                    s_Proxy = ScriptableObject.CreateInstance<PolygonTransformProxy>();
+                    s_Proxy.hideFlags = HideFlags.HideAndDontSave;
+                }
+                return s_Proxy;
+            }
+        }
         static bool s_Dragging;
         static int s_Group;
         static Vector3 s_StartPos, s_Pos, s_Scale = Vector3.one;
@@ -43,6 +63,8 @@ namespace AviTools
             AvatarSession.AvatarChanged += Stop;
             ToolManager.activeToolChanged += () => { if (ToolManager.activeToolType != typeof(AviPolygonTool)) Stop(); };
             AssemblyReloadEvents.beforeAssemblyReload += Stop;
+            AvatarSession.AvatarChanged += () => { s_Done.Clear(); s_Applied = 0; };
+            Undo.undoRedoPerformed += () => { if (s_Proxy != null && !s_Dragging) Sync(s_Proxy.step); };
         }
 
         public static void Toggle()
@@ -151,7 +173,6 @@ namespace AviTools
                 if (count == 0) continue;
 
                 var mesh = Editable(m, avatar, ref swapped);
-                Undo.RegisterCompleteObjectUndo(mesh, "Transform Polygons");
                 var edit = new Edit
                 {
                     renderer = m.Renderer,
@@ -289,29 +310,59 @@ namespace AviTools
                 EditorUtility.SetDirty(ed.mesh);
                 AssetDatabase.SaveAssetIfDirty(ed.mesh);
             }
+            if (edits.Count > 0)
+            {
+                int before = AppliedSerial;
+                if (s_Applied < s_Done.Count) s_Done.RemoveRange(s_Applied, s_Done.Count - s_Applied);
+                int serial = s_NextSerial++;
+                s_Done.Add(new Done { serial = serial, edits = edits });
+                if (s_Done.Count > 100) s_Done.RemoveAt(0);
+                s_Applied = s_Done.Count;
+                Undo.RecordObject(Proxy, "Transform Polygons");
+                Proxy.step = serial;
+                PolySelection.PushStep(new PolySelection.Step
+                {
+                    undo = () => GoTo(before, "Undo Transform Polygons"),
+                    redo = () => GoTo(serial, "Redo Transform Polygons"),
+                });
+                AvatarSession.Rebake();
+            }
             Undo.SetCurrentGroupName("Transform Polygons");
             Undo.CollapseUndoOperations(s_Group);
-            if (edits.Count == 0) return;
-            PolySelection.PushStep(new PolySelection.Step
-            {
-                undo = () => Put(edits, false, "Undo Transform Polygons"),
-                redo = () => Put(edits, true, "Redo Transform Polygons"),
-            });
-            AvatarSession.Rebake();
             s_PivotSel = -1;
         }
 
-        static void Put(List<Edit> edits, bool after, string undoName)
+        static int AppliedSerial => s_Applied > 0 ? s_Done[s_Applied - 1].serial : 0;
+
+        /// <summary>From the panel's undo / redo: puts the meshes at that step, as a step of Unity's undo too.</summary>
+        static void GoTo(int serial, string undoName)
+        {
+            Sync(serial);
+            if (Proxy.step == serial) return;
+            Undo.RecordObject(Proxy, undoName);
+            Proxy.step = serial;
+        }
+
+        /// <summary>Undoes or redoes finished drags until the meshes are as they were right after drag <paramref name="serial"/>.</summary>
+        static void Sync(int serial)
+        {
+            int target = 0;
+            for (int i = 0; i < s_Done.Count; i++) if (s_Done[i].serial <= serial) target = i + 1;
+            while (s_Applied > target) Put(s_Done[--s_Applied].edits, false);
+            while (s_Applied < target) Put(s_Done[s_Applied++].edits, true);
+        }
+
+        static void Put(List<Edit> edits, bool after)
         {
             foreach (var ed in edits)
             {
                 if (ed.mesh == null) continue;
-                Undo.RegisterCompleteObjectUndo(ed.mesh, undoName);
                 ed.mesh.vertices = after ? ed.v1 : ed.v0;
                 if (ed.n0.Length == ed.v0.Length) ed.mesh.normals = after ? ed.n1 : ed.n0;
                 if (ed.t0.Length == ed.v0.Length) ed.mesh.tangents = after ? ed.t1 : ed.t0;
                 ed.mesh.RecalculateBounds();
                 EditorUtility.SetDirty(ed.mesh);
+                AssetDatabase.SaveAssetIfDirty(ed.mesh);
                 AvatarSession.Rebake(ed.renderer);
             }
             s_PivotSel = -1;
