@@ -283,7 +283,7 @@ namespace AviTools
                 var color = h;
                 var sw = new VisualElement { tooltip = "#" + ColorUtility.ToHtmlStringRGB(color) };
                 sw.style.width = k_Swatch;
-                sw.style.height = (m_Size - (PaintSettings.MaxHistory - 1) * k_SwatchGap) / PaintSettings.MaxHistory;
+                sw.style.height = k_Swatch;
                 sw.style.marginBottom = k_SwatchGap;
                 sw.style.flexShrink = 0;
                 sw.style.backgroundColor = color;

@@ -15,26 +15,12 @@ namespace AviTools
         readonly Slider m_Opacity;
         readonly ListView m_List;
         readonly List<PaintLayer> m_View = new List<PaintLayer>();   // top layer first
-        readonly Button m_Save, m_Merge, m_Delete;
+        readonly Button m_Merge, m_Delete;
         PaintDoc m_Doc;
 
         public LayerSection()
         {
-            style.marginTop = 4;
             style.flexGrow = 1;
-
-            var head = UIUtil.Row(0);
-            m_Blend = new EnumField(LayerBlend.Normal) { tooltip = "Blend mode" };
-            m_Blend.style.width = 84;
-            m_Blend.style.marginLeft = 0;
-            m_Blend.RegisterValueChangedCallback(e => { if (m_Doc != null) LayerOps.SetBlend(m_Doc, m_Doc.Active, (LayerBlend)e.newValue); });
-            head.Add(m_Blend);
-            m_Opacity = new Slider(0f, 100f) { showInputField = true, tooltip = "Layer opacity" };
-            m_Opacity.style.flexGrow = 1;
-            m_Opacity.style.marginRight = 0;
-            m_Opacity.RegisterValueChangedCallback(e => { if (m_Doc != null) LayerOps.SetOpacity(m_Doc, m_Doc.Active, e.newValue / 100f); });
-            head.Add(m_Opacity);
-            Add(head);
 
             m_List = new ListView(m_View, k_Row, MakeItem, BindItem)
             {
@@ -43,7 +29,7 @@ namespace AviTools
                 selectionType = SelectionType.Single,
                 showBorder = true,
             };
-            m_List.style.marginTop = 4;
+            m_List.style.marginTop = 2;
             m_List.style.minHeight = k_Row * 3 + 2;
             m_List.style.maxHeight = k_Row * 7 + 2;
             m_List.selectedIndicesChanged += indices =>
@@ -69,15 +55,23 @@ namespace AviTools
             foot.Add(UIUtil.IconButton(Icons.BuiltIn("TreeEditor.Duplicate"), "Duplicate layer", () => { if (m_Doc != null) LayerOps.Duplicate(m_Doc); }, "D"));
             m_Merge = UIUtil.IconButton(Icons.Merge, "Merge down", () => { if (m_Doc != null) LayerOps.MergeDown(m_Doc); }, "M");
             foot.Add(m_Merge);
+            m_Blend = new EnumField(LayerBlend.Normal) { tooltip = "Blend mode" };
+            m_Blend.style.width = 84;
+            m_Blend.style.flexShrink = 0;
+            m_Blend.style.marginLeft = 2;
+            m_Blend.style.marginRight = 4;
+            m_Blend.RegisterValueChangedCallback(e => { if (m_Doc != null) LayerOps.SetBlend(m_Doc, m_Doc.Active, (LayerBlend)e.newValue); });
+            foot.Add(m_Blend);
+            m_Opacity = new Slider(0f, 100f) { showInputField = true, tooltip = "Layer opacity" };
+            m_Opacity.style.flexGrow = 1;
+            m_Opacity.style.minWidth = 60;
+            m_Opacity.style.marginLeft = 0;
+            m_Opacity.style.marginRight = 4;
+            m_Opacity.RegisterValueChangedCallback(e => { if (m_Doc != null) LayerOps.SetOpacity(m_Doc, m_Doc.Active, e.newValue / 100f); });
+            foot.Add(m_Opacity);
             m_Delete = UIUtil.IconButton(Icons.BuiltIn("TreeEditor.Trash"), "Delete layer", () => { if (m_Doc != null) LayerOps.Delete(m_Doc); }, "-");
+            m_Delete.style.marginRight = 0;
             foot.Add(m_Delete);
-            var spacer = new VisualElement();
-            spacer.style.flexGrow = 1;
-            foot.Add(spacer);
-            foot.Add(UIUtil.IconButton(Icons.BuiltIn("Refresh"), "Revert to last save", Revert, "R"));
-            m_Save = UIUtil.IconButton(Icons.BuiltIn("SaveActive"), "Save   (Ctrl+S)", PaintSession.SaveAll, "Save");
-            m_Save.style.marginRight = 0;
-            foot.Add(m_Save);
             Add(foot);
 
             UIUtil.WhileAttached(this, () =>
@@ -93,21 +87,9 @@ namespace AviTools
             });
         }
 
-        void Revert()
-        {
-            var doc = m_Doc;
-            if (doc == null || !doc.Dirty) return;
-            if (!EditorUtility.DisplayDialog("Avi Tools", $"Discard unsaved painting on {doc.Material.name}?", "Discard", "Cancel")) return;
-            var mat = doc.Material;
-            PaintSession.Close(doc);
-            PaintSession.ActiveMaterial = null;
-            PaintSession.ActiveMaterial = mat;
-        }
-
         void OnAnyChanged(PaintDoc doc)
         {
             if (doc == m_Doc) Refresh();
-            else m_Save.SetEnabled(PaintSession.AnyDirty);
         }
 
         void OnActiveChanged()
@@ -124,7 +106,6 @@ namespace AviTools
             if (doc != null)
                 for (int i = doc.Layers.Count - 1; i >= 0; i--) m_View.Add(doc.Layers[i]);
             m_List.RefreshItems();
-            m_Save.SetEnabled(PaintSession.AnyDirty);
             if (doc == null) return;
 
             int display = doc.Layers.Count - 1 - doc.ActiveIndex;

@@ -1,36 +1,35 @@
 using System;
 using UnityEditor;
-using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace AviTools
 {
     /// <summary>
-    /// Polygon tool panel: selection undo / redo and deselect all on top, then select all / invert, and delete, hide
-    /// and show hidden for the selected polygons.
+    /// Polygon tool panel: select all / deselect all / invert with undo / redo on one row, then full-width Hide and
+    /// Delete buttons. With nothing selected and polygons hidden, Hide becomes "Edit Hidden Polygons", which shows
+    /// them selected so some can be deselected before hiding again.
     /// </summary>
     sealed class SelectionSection : VisualElement
     {
         readonly HistoryBar m_History;
-        readonly Button m_Delete, m_Hide, m_ShowHidden;
+        readonly Button m_Hide, m_Delete;
 
         public SelectionSection()
         {
             var left = UIUtil.Row(0);
-            left.Add(Text("All", PolySelection.SelectAll));
+            left.Add(Text("Select All", PolySelection.SelectAll));
+            left.Add(Text("Deselect All", PolySelection.Clear));
             left.Add(Text("Invert", PolySelection.Invert));
             m_History = new HistoryBar(left, PolySelection.UndoStep, PolySelection.RedoStep,
-                () => PolySelection.CanUndo, () => PolySelection.CanRedo, "selection", PolySelection.Clear, "Deselect all");
+                () => PolySelection.CanUndo, () => PolySelection.CanRedo, "selection");
             Add(m_History);
 
-            var row = UIUtil.Row();
-            m_Delete = UIUtil.IconButton(Icons.BuiltIn("TreeEditor.Trash"), "Delete selected polygons", PolygonEdit.Delete, "Del");
-            m_Hide = UIUtil.IconButton(Icons.BuiltIn("animationvisibilitytoggleoff"), "Hide selected polygons", PolygonEdit.Hide, "Hide");
-            m_ShowHidden = UIUtil.IconButton(Icons.BuiltIn("animationvisibilitytoggleon"), "Show hidden polygons", PolygonEdit.ToggleShowHidden, "Show");
-            row.Add(m_Delete);
-            row.Add(m_Hide);
-            row.Add(m_ShowHidden);
-            Add(row);
+            m_Hide = Wide(OnHide);
+            m_Hide.style.marginTop = 6;
+            Add(m_Hide);
+            m_Delete = Wide(PolygonEdit.Delete);
+            m_Delete.text = "Delete Selected";
+            Add(m_Delete);
 
             UIUtil.WhileAttached(this, () =>
             {
@@ -46,14 +45,32 @@ namespace AviTools
             });
         }
 
+        static bool EditsHidden => !PolySelection.HasSelection && !PolygonEdit.Revealed && PolygonEdit.AnyHidden;
+
+        void OnHide()
+        {
+            if (EditsHidden) PolygonEdit.ToggleShowHidden();
+            else PolygonEdit.Hide();
+            Refresh();
+        }
+
         void Refresh()
         {
             m_History.Refresh();
-            bool any = PolySelection.HasSelection;
-            m_Delete.SetEnabled(any);
-            m_Hide.SetEnabled(PolygonEdit.CanHide);
-            m_ShowHidden.SetEnabled(PolygonEdit.Revealed || PolygonEdit.AnyHidden);
-            UIUtil.SetOn(m_ShowHidden, PolygonEdit.Revealed);
+            bool edit = EditsHidden;
+            m_Hide.text = edit ? "Edit Hidden Polygons" : "Hide Selected";
+            m_Hide.SetEnabled(edit || PolygonEdit.CanHide);
+            m_Delete.SetEnabled(PolySelection.HasSelection);
+        }
+
+        static Button Wide(Action action)
+        {
+            var b = new Button(action);
+            b.style.height = 22;
+            b.style.marginLeft = b.style.marginRight = 0;
+            b.style.marginTop = 2;
+            b.style.unityTextAlign = UnityEngine.TextAnchor.MiddleCenter;
+            return b;
         }
 
         static Button Text(string text, Action action)

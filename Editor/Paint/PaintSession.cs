@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace AviTools
 {
@@ -39,7 +40,10 @@ namespace AviTools
             };
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
             EditorApplication.wantsToQuit += ConfirmQuit;
-            EditorSceneManager.sceneSaved += _ => SaveAll();
+            // Saving the scene (Ctrl+S) saves the paint: before the scene is written, so a material copy made for a
+            // built-in material is saved with it. Unsaved paint marks the avatar's scene dirty so Ctrl+S always runs.
+            EditorSceneManager.sceneSaving += (_, __) => SaveAll();
+            PaintDoc.AnyChanged += MarkSceneDirty;
             EditorApplication.delayCall += () =>
             {
                 ClearStaleBindings();
@@ -117,7 +121,25 @@ namespace AviTools
             SceneView.RepaintAll();
         }
 
+        static void MarkSceneDirty(PaintDoc doc)
+        {
+            if (doc == null || !doc.Dirty || Application.isPlaying) return;
+            var avatar = AvatarSession.Avatar;
+            var scene = avatar != null ? avatar.gameObject.scene : SceneManager.GetActiveScene();
+            if (scene.IsValid() && !scene.isDirty) EditorSceneManager.MarkSceneDirty(scene);
+        }
+
+        static bool s_Saving;
+
         public static void SaveAll()
+        {
+            if (s_Saving) return;
+            s_Saving = true;
+            try { SaveDirty(); }
+            finally { s_Saving = false; }
+        }
+
+        static void SaveDirty()
         {
             string avatarName = AvatarSession.Avatar != null ? AvatarSession.Avatar.name : "Avatar";
             foreach (var doc in new List<PaintDoc>(s_Docs.Values))
@@ -236,6 +258,16 @@ namespace AviTools
             if (choice == 1) return false;
             if (choice == 0) SaveAll();
             return true;
+        }
+    }
+
+    /// <summary>File > Save Project (and anything else that saves assets) saves unsaved paint too.</summary>
+    sealed class PaintSaveHook : AssetModificationProcessor
+    {
+        static string[] OnWillSaveAssets(string[] paths)
+        {
+            if (PaintSession.AnyDirty) EditorApplication.delayCall += PaintSession.SaveAll;
+            return paths;
         }
     }
 }
