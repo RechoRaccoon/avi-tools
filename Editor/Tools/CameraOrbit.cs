@@ -6,12 +6,11 @@ namespace AviTools
     /// <summary>
     /// While a painting tool is active, dragging with the right mouse button orbits the Scene view camera around the
     /// avatar (around the point under the pointer when it starts on the model) instead of turning the camera in place,
-    /// and middle-dragging pans. Runs before the Scene view handles input, so the tools' clicks never block it.
+    /// and middle-dragging pans like the legacy painter. Other tools keep Unity's own right and middle drag.
     /// </summary>
     [InitializeOnLoad]
     static class CameraOrbit
     {
-        static readonly int s_Hash = "AviToolsOrbit".GetHashCode();
         const float k_Speed = 0.35f;
 
         static bool s_Orbiting, s_Panning;
@@ -23,42 +22,37 @@ namespace AviTools
             SceneView.beforeSceneGui += OnBeforeSceneGui;
         }
 
+        // The mouse down and up are left to the Scene view, so its own view tool starts and ends cleanly (and stays
+        // intact for every other tool); only the drags in between are taken over.
         static void OnBeforeSceneGui(SceneView sv)
         {
             var e = Event.current;
-            int id = GUIUtility.GetControlID(s_Hash, FocusType.Passive);
-            switch (e.GetTypeForControl(id))
+            switch (e.type)
             {
                 case EventType.MouseDown:
-                    if (!AviTool.PaintingActive || GUIUtility.hotControl != 0) break;
+                    s_Orbiting = s_Panning = false;
+                    if (!AviTool.PaintingActive || e.alt) break;
                     if (e.button == 2)
                     {
                         s_PanDepth = DepthAt(e.mousePosition, sv);
                         s_Panning = true;
                     }
-                    else if (e.button == 1 && !e.alt && !sv.in2DMode && AvatarSession.Avatar != null)
+                    else if (e.button == 1 && !sv.in2DMode && AvatarSession.Avatar != null)
                     {
                         s_Pivot = PivotAt(e.mousePosition, sv);
                         s_Orbiting = true;
                     }
-                    else break;
-                    GUIUtility.hotControl = id;
-                    e.Use();
                     break;
 
                 case EventType.MouseDrag:
-                    if (GUIUtility.hotControl != id) break;
-                    if (s_Orbiting) Orbit(sv, e.delta);
-                    else if (s_Panning) Pan(sv, e.delta);
-                    e.Use();
+                    if (!AviTool.PaintingActive) { s_Orbiting = s_Panning = false; break; }
+                    if (s_Orbiting && e.button == 1) { Orbit(sv, e.delta); e.Use(); }
+                    else if (s_Panning && e.button == 2) { Pan(sv, e.delta); e.Use(); }
                     break;
 
                 case EventType.MouseUp:
-                    if (GUIUtility.hotControl != id) break;
-                    if (!(s_Orbiting && e.button == 1) && !(s_Panning && e.button == 2)) break;
-                    s_Orbiting = s_Panning = false;
-                    GUIUtility.hotControl = 0;
-                    e.Use();
+                    if (e.button == 1) s_Orbiting = false;
+                    if (e.button == 2) s_Panning = false;
                     break;
             }
         }
