@@ -8,7 +8,7 @@ namespace AviTools
 {
     /// <summary>
     /// The selected material's texture, flat. Opens beside the Scene view with the paint tool. Paint here as well
-    /// (same brush, same physical size); scroll to zoom, middle- or right-drag to pan, F to fit.
+    /// (same brush, same physical size), fill and select polygons; scroll to zoom, middle- or right-drag to pan, F to fit.
     /// </summary>
     public sealed class TextureView : EditorWindow
     {
@@ -24,7 +24,6 @@ namespace AviTools
         RenderTexture m_Shade;
         PaintDoc m_ShadeDoc;
         int m_ShadeVersion = -1;
-        bool m_Painting;
         Vector2 m_Mouse;
 
         /// <summary>
@@ -96,7 +95,7 @@ namespace AviTools
             PaintEngine.Release(ref m_Wire);
             PaintEngine.Release(ref m_Shade);
             if (m_Lines != null) DestroyImmediate(m_Lines);
-            if (m_Painting) Strokes.End();
+            if (m_Gesture == Gesture.Paint) Strokes.End();
         }
 
         void OnDocChanged(PaintDoc _) => Repaint();
@@ -148,16 +147,27 @@ namespace AviTools
                 var wire = Wire(doc);
                 if (wire != null) GUI.DrawTexture(r, wire, ScaleMode.StretchToFill, true);
                 if (Paintable && r.Contains(m_Mouse)) DrawCursor(doc, r);
+                if (Boxing) DrawBox();
             }
 
             HandleInput(doc, r, e);
         }
 
         static bool Paintable => ToolManager.activeToolType == typeof(AviPaintTool) || ToolManager.activeToolType == typeof(AviEraseTool);
+        static bool Filling => ToolManager.activeToolType == typeof(AviFillTool);
+        static bool Selecting => ToolManager.activeToolType == typeof(AviPolygonTool);
+
+        enum Gesture { None, Pan, Paint, Select }
+        Gesture m_Gesture;
+        Vector2 m_DownAt;
+        bool m_SelShift, m_SelCtrl;
 
         void HandleInput(PaintDoc doc, Rect r, Event e)
         {
             int id = GUIUtility.GetControlID(FocusType.Passive);
+            if ((Filling || Selecting) && m_Gesture != Gesture.Pan)
+                EditorGUIUtility.AddCursorRect(new Rect(0, 0, position.width, position.height), MouseCursor.ArrowPlus);
+
             switch (e.GetTypeForControl(id))
             {
                 case EventType.MouseMove:
@@ -167,6 +177,14 @@ namespace AviTools
 
                 case EventType.ScrollWheel:
                 {
+                    if (e.control || e.command)
+                    {
+                        // Ctrl+wheel: brush size, as in the Scene view.
+                        PaintSettings.Size *= e.delta.y > 0 ? 1f / 1.1f : 1.1f;
+                        e.Use();
+                        Repaint();
+                        break;
+                    }
                     float old = m_Zoom;
                     m_Zoom = Mathf.Clamp(m_Zoom * (e.delta.y > 0 ? 1f / 1.15f : 1.15f), 0.25f, 32f);
                     // Zoom about the pointer.
@@ -178,25 +196,42 @@ namespace AviTools
                 }
 
                 case EventType.MouseDown:
-                    if (e.button == 2 || e.button == 1 || (e.button == 0 && e.alt))
+                    m_Mouse = m_DownAt = e.mousePosition;
+                    if (e.button == 2 || (e.button == 1 && !e.control) || (e.button == 0 && e.alt))
+                        m_Gesture = Gesture.Pan;
+                    else if (e.button != 0)
+                        break;
+                    else if (Paintable)
                     {
-                        GUIUtility.hotControl = id;
-                        e.Use();
-                    }
-                    else if (e.button == 0 && Paintable)
-                    {
-                        GUIUtility.hotControl = id;
-                        m_Painting = true;
+                        m_Gesture = Gesture.Paint;
                         Strokes.Begin2D(doc, ToUV(r, e.mousePosition));
-                        e.Use();
                     }
+                    else if (Filling)
+                    {
+                        if (Pick(doc, ToUV(r, e.mousePosition), out var mi, out var tri))
+                        {
+                            PaintSettings.Erase = false;
+                            Strokes.FillIsland(new MeshHit { mesh = mi, triangle = tri });
+                        }
+                        e.Use();
+                        break;
+                    }
+                    else if (Selecting)
+                    {
+                        m_Gesture = Gesture.Select;
+                        m_SelShift = e.shift;
+                        m_SelCtrl = e.control || e.command;
+                    }
+                    else break;
+                    GUIUtility.hotControl = id;
+                    e.Use();
                     break;
 
                 case EventType.MouseDrag:
                     if (GUIUtility.hotControl != id) break;
                     m_Mouse = e.mousePosition;
-                    if (m_Painting) Strokes.Point2D(ToUV(r, e.mousePosition));
-                    else m_Pan += e.delta;
+                    if (m_Gesture == Gesture.Paint) Strokes.Point2D(ToUV(r, e.mousePosition));
+                    else if (m_Gesture == Gesture.Pan) m_Pan += e.delta;
                     e.Use();
                     Repaint();
                     break;
@@ -204,8 +239,12 @@ namespace AviTools
                 case EventType.MouseUp:
                     if (GUIUtility.hotControl != id) break;
                     GUIUtility.hotControl = 0;
-                    if (m_Painting) { m_Painting = false; Strokes.End(); }
+                    m_Mouse = e.mousePosition;
+                    if (m_Gesture == Gesture.Paint) Strokes.End();
+                    else if (m_Gesture == Gesture.Select) FinishSelect(doc, r);
+                    m_Gesture = Gesture.None;
                     e.Use();
+                    Repaint();
                     break;
 
                 case EventType.KeyDown:
@@ -213,6 +252,113 @@ namespace AviTools
                     else if (AviPaintTool.BrushKeys(e)) { e.Use(); Repaint(); }
                     break;
             }
+        }
+
+        bool Boxing => m_Gesture == Gesture.Select && (m_Mouse - m_DownAt).sqrMagnitude > 16f;
+
+        /// <summary>
+        /// A click picks the part under the pointer like the Scene view does (Shift adds or takes it away); a drag
+        /// selects the polygons inside the box (Shift adds, Ctrl takes away). A click on empty texture deselects.
+        /// </summary>
+        void FinishSelect(PaintDoc doc, Rect r)
+        {
+            if (!Boxing)
+            {
+                if (Pick(doc, ToUV(r, m_Mouse), out var mi, out var tri))
+                {
+                    var mesh = AvatarSession.Meshes[mi];
+                    if (m_SelShift) PolySelection.SetIsland(mesh, tri, !PolySelection.IsSelected(mesh, tri));
+                    else
+                    {
+                        PolySelection.BeginGroup();
+                        PolySelection.Clear();
+                        PolySelection.SetIsland(mesh, tri, true);
+                        PolySelection.EndGroup();
+                    }
+                }
+                else if (!m_SelShift && !m_SelCtrl) PolySelection.Clear();
+                return;
+            }
+
+            var a = ToUV(r, m_DownAt);
+            var b = ToUV(r, m_Mouse);
+            var box = Rect.MinMaxRect(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y), Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
+            PolySelection.BeginGroup();
+            if (!m_SelShift && !m_SelCtrl) PolySelection.Clear();
+            foreach (var (mesh, inside) in InBox(doc, box))
+            {
+                if (m_SelCtrl) PolySelection.Remove(mesh, inside, "Deselect Box");
+                else PolySelection.Add(mesh, inside, "Select Box");
+            }
+            PolySelection.EndGroup();
+        }
+
+        /// <summary>Per mesh, the visible triangles of this material whose UV center lies inside the box.</summary>
+        static List<(AvatarMesh, bool[])> InBox(PaintDoc doc, Rect box)
+        {
+            var found = new Dictionary<AvatarMesh, bool[]>();
+            foreach (var (mesh, s) in doc.Parts())
+            {
+                if (!mesh.Pickable) continue;
+                var tris = mesh.Triangles;
+                var uv = mesh.UV;
+                var hidden = PolygonEdit.HiddenNow(mesh);
+                for (int t = mesh.SubmeshStart(s), end = mesh.SubmeshEnd(s); t < end; t++)
+                {
+                    if (hidden != null && hidden[t]) continue;
+                    var c = (uv[tris[t * 3]] + uv[tris[t * 3 + 1]] + uv[tris[t * 3 + 2]]) / 3f;
+                    if (!box.Contains(c)) continue;
+                    if (!found.TryGetValue(mesh, out var mask)) found[mesh] = mask = new bool[mesh.TriangleCount];
+                    mask[t] = true;
+                }
+            }
+            var list = new List<(AvatarMesh, bool[])>();
+            foreach (var kv in found) list.Add((kv.Key, kv.Value));
+            return list;
+        }
+
+        /// <summary>The visible triangle of this material under a UV point.</summary>
+        static bool Pick(PaintDoc doc, Vector2 p, out int meshIndex, out int triangle)
+        {
+            var meshes = AvatarSession.Meshes;
+            foreach (var (mesh, s) in doc.Parts())
+            {
+                if (!mesh.Pickable) continue;
+                var tris = mesh.Triangles;
+                var uv = mesh.UV;
+                var hidden = PolygonEdit.HiddenNow(mesh);
+                for (int t = mesh.SubmeshStart(s), end = mesh.SubmeshEnd(s); t < end; t++)
+                {
+                    if (hidden != null && hidden[t]) continue;
+                    if (!InTriangle(p, uv[tris[t * 3]], uv[tris[t * 3 + 1]], uv[tris[t * 3 + 2]])) continue;
+                    for (int i = 0; i < meshes.Count; i++)
+                    {
+                        if (meshes[i] != mesh) continue;
+                        meshIndex = i;
+                        triangle = t;
+                        return true;
+                    }
+                }
+            }
+            meshIndex = triangle = -1;
+            return false;
+        }
+
+        static bool InTriangle(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
+        {
+            float d1 = Cross(p, a, b), d2 = Cross(p, b, c), d3 = Cross(p, c, a);
+            bool neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
+            return !(neg && pos);
+        }
+
+        static float Cross(Vector2 p, Vector2 a, Vector2 b) => (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+
+        void DrawBox()
+        {
+            var box = Rect.MinMaxRect(Mathf.Min(m_DownAt.x, m_Mouse.x), Mathf.Min(m_DownAt.y, m_Mouse.y),
+                Mathf.Max(m_DownAt.x, m_Mouse.x), Mathf.Max(m_DownAt.y, m_Mouse.y));
+            var c = new Color(0.25f, 0.55f, 1f);
+            Handles.DrawSolidRectangleWithOutline(box, new Color(c.r, c.g, c.b, 0.15f), new Color(c.r, c.g, c.b, 0.9f));
         }
 
         void DrawCursor(PaintDoc doc, Rect r)

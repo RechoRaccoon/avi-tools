@@ -241,6 +241,18 @@ namespace AviTools
             }, record);
         }
 
+        /// <summary>Takes the given triangles of a mesh out of the selection.</summary>
+        public static void Remove(AvatarMesh mesh, bool[] triangles, string name)
+        {
+            if (MaskOf(mesh) == null) return;
+            Change(name, () =>
+            {
+                var m = Writable(Get(), mesh);
+                for (int t = 0; t < m.Length && t < triangles.Length; t++)
+                    if (triangles[t]) m[t] = 0;
+            });
+        }
+
         /// <summary>Deselects every polygon the HiddenPolygons blendshape hides.</summary>
         public static void DropHidden()
         {
