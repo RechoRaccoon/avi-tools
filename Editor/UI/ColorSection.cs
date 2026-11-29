@@ -10,6 +10,8 @@ namespace AviTools
     {
         const int k_Wheel = 132;
         const int k_Bar = 14;
+        const float k_Swatch = 14f;
+        const float k_SwatchGap = 2f;
 
         static Texture2D s_WheelTex;
         readonly Texture2D m_BarTex;
@@ -60,6 +62,14 @@ namespace AviTools
             SetRadius(m_BarMarker, 2);
             m_Bar.Add(m_BarMarker);
 
+            // Recent colors, top down beside the brightness bar.
+            m_History = new VisualElement();
+            m_History.style.flexDirection = FlexDirection.Column;
+            m_History.style.width = k_Swatch;
+            m_History.style.height = k_Wheel;
+            m_History.style.marginLeft = 8;
+            top.Add(m_History);
+
             var row = UIUtil.Row(6);
             Add(row);
             m_Swatch = new VisualElement();
@@ -82,9 +92,6 @@ namespace AviTools
             });
             row.Add(m_Hex);
 
-            m_History = UIUtil.Row(5);
-            m_History.style.flexWrap = Wrap.Wrap;
-            Add(m_History);
 
             Drag(m_Wheel, PickWheel);
             Drag(m_Bar, PickBar);
@@ -237,10 +244,10 @@ namespace AviTools
             {
                 var color = h;
                 var sw = new VisualElement { tooltip = "#" + ColorUtility.ToHtmlStringRGB(color) };
-                sw.style.width = 18;
-                sw.style.height = 18;
-                sw.style.marginRight = 4;
-                sw.style.marginBottom = 2;
+                sw.style.width = k_Swatch;
+                sw.style.height = (k_Wheel - (PaintSettings.MaxHistory - 1) * k_SwatchGap) / PaintSettings.MaxHistory;
+                sw.style.marginBottom = k_SwatchGap;
+                sw.style.flexShrink = 0;
                 sw.style.backgroundColor = color;
                 SetRadius(sw, 3);
                 SetBorder(sw, 1, new Color(0, 0, 0, 0.45f));

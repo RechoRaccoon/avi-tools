@@ -1,34 +1,30 @@
 using System;
 using UnityEditor;
 using UnityEditor.EditorTools;
-using UnityEditor.Overlays;
 using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace AviTools
 {
     /// <summary>
-    /// The side panel docked on the right of the Scene view. It only exists while an Avi tool is active and shows
-    /// what that tool needs: colors, brush, materials and layers for painting; blendshapes for the armature.
+    /// The tool panel, drawn in the Inspector while an Avi tool is active. It shows what that tool needs:
+    /// colors, brush, materials and layers for painting; selection buttons for polygons; blendshapes for the armature.
     /// </summary>
-    [Overlay(typeof(SceneView), k_Id, "Avi Tools", defaultDisplay = true,
-        defaultDockZone = DockZone.RightColumn, defaultDockPosition = DockPosition.Top, defaultLayout = Layout.Panel)]
-    public sealed class AviPanel : Overlay, ITransientOverlay
+    [CustomEditor(typeof(AviPanelTarget))]
+    public sealed class AviPanel : Editor
     {
-        const string k_Id = "avi-tools-panel";
-        const float k_Width = 252f;
-
         VisualElement m_Root;
         Type m_BuiltFor;
 
-        public bool visible => AviTool.AnyActive;
+        protected override void OnHeaderGUI() { }
+        public override bool UseDefaultMargins() => false;
 
-        public override VisualElement CreatePanelContent()
+        public override VisualElement CreateInspectorGUI()
         {
             m_Root = new VisualElement();
-            m_Root.style.width = k_Width;
-            m_Root.style.paddingLeft = 2;
-            m_Root.style.paddingRight = 2;
+            m_Root.style.paddingLeft = 6;
+            m_Root.style.paddingRight = 6;
+            m_Root.style.paddingTop = 4;
             m_Root.style.paddingBottom = 4;
             m_BuiltFor = null;
             UIUtil.WhileAttached(m_Root, () =>

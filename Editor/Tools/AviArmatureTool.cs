@@ -26,6 +26,7 @@ namespace AviTools
         readonly Dictionary<PoseRig.Bone, int> m_Ids = new Dictionary<PoseRig.Bone, int>();
         readonly Vector3[] m_Corners = new Vector3[6];
         Quaternion m_GlobalRot = Quaternion.identity;
+        static Transform s_Selected;   // the bone being posed; kept apart from Unity's selection, which shows the panel
         bool m_Editing;
 
         static readonly int[] k_Faces = { 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 2, 1, 3, 2, 1, 4, 3, 1, 5, 4, 1, 2, 5 };
@@ -82,7 +83,7 @@ namespace AviTools
                     HandleUtility.AddControl(id, Mathf.Max(0f, HandleUtility.DistanceToLine(rig.Head(b), rig.Tail(b)) - 4f));
             }
 
-            rig.TryGet(Selection.activeTransform, out var selected);
+            rig.TryGet(s_Selected, out var selected);
 
             if (e.type == EventType.Repaint) DrawBones(rig, sv.camera, selected);
             if (e.type == EventType.MouseMove) sv.Repaint();
@@ -101,13 +102,13 @@ namespace AviTools
                 foreach (var kv in m_Ids)
                 {
                     if (HandleUtility.nearestControl != kv.Value) continue;
-                    Selection.activeTransform = kv.Key.t;
+                    s_Selected = kv.Key.t;
                     e.Use();
                     return;
                 }
-                if (HandleUtility.nearestControl == clickId)
+                if (HandleUtility.nearestControl == clickId && s_Selected != null)
                 {
-                    Selection.activeTransform = rig.Avatar;
+                    s_Selected = null;
                     e.Use();
                 }
             }

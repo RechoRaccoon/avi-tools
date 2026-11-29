@@ -30,6 +30,7 @@ namespace AviTools
         public override void OnActivated()
         {
             AvatarSession.SetAvatarFromSelection();
+            AviPanelTarget.Show();
             Selection.selectionChanged += OnSelectionChanged;
             SceneView.RepaintAll();
         }
@@ -58,11 +59,7 @@ namespace AviTools
         {
             if (AvatarSession.Avatar != null) return false;
             var go = HandleUtility.PickGameObject(e.mousePosition, false);
-            if (go != null)
-            {
-                Selection.activeGameObject = go;
-                AvatarSession.SetAvatarFrom(go.transform);
-            }
+            if (go != null) AvatarSession.SetAvatarFrom(go.transform);
             e.Use();
             return true;
         }

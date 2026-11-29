@@ -9,7 +9,7 @@ namespace AviTools
     public static class PaintSettings
     {
         const string k_Prefix = "AviTools.Paint.";
-        const int k_HistorySize = 10;
+        public const int MaxHistory = 8;
 
         public static event Action Changed;
 
@@ -73,7 +73,7 @@ namespace AviTools
             _ = History;
             s_History.RemoveAll(h => ColorUtility.ToHtmlStringRGB(h) == ColorUtility.ToHtmlStringRGB(c));
             s_History.Insert(0, c);
-            if (s_History.Count > k_HistorySize) s_History.RemoveRange(k_HistorySize, s_History.Count - k_HistorySize);
+            if (s_History.Count > MaxHistory) s_History.RemoveRange(MaxHistory, s_History.Count - MaxHistory);
             var parts = new string[s_History.Count];
             for (int i = 0; i < parts.Length; i++) parts[i] = ColorUtility.ToHtmlStringRGB(s_History[i]);
             EditorPrefs.SetString(k_Prefix + "History", string.Join(";", parts));
