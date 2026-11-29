@@ -1,6 +1,6 @@
 {
   "name": "com.rechoraccoon.avi-tools",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "displayName": "Avi Tools",
   "description": "Scene view tools for VRChat avatar creators: paint straight onto the avatar with layers, fill parts, select linked polygons to mask painting, and pose the armature with blendshapes.",
   "unity": "2022.3",
