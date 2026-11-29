@@ -11,12 +11,6 @@ namespace AviTools
         protected override Texture2D Icon => Icons.Fill;
         protected override string Title => "Fill";
 
-        public override void OnActivated()
-        {
-            base.OnActivated();
-            TextureView.OpenFor(this);
-        }
-
         public override void OnWillBeDeactivated()
         {
             SceneOverlay.ClearHover();

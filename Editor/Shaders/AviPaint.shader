@@ -75,42 +75,40 @@ Shader "Hidden/AviTools/Paint"
         return o;
     }
 
-    float4 _SegA[16];      // xy: segment start in aspect-corrected NDC
-    float4 _SegB[16];      // xy: segment end
+    float4 _SegA[16];      // xyz: segment start (world)
+    float4 _SegB[16];      // xyz: segment end (world)
     float _SegCount;
     float _Radius;         // world units
     float3 _CamPos;
     float3 _CamFwd;
     float _Ortho;
-    float _Aspect;
-    float _WorldPerNdc;    // perspective: tan(fov/2), times eye depth; orthographic: half height
     float4x4 _DepthVP;     // camera view-projection (GL convention)
     float4x4 _DepthV;
     Texture2D _DepthTex;
     float _PixelAngle;
 
-    float SegDist(float2 p, float2 a, float2 b)
+    float SegDist(float3 p, float3 a, float3 b)
     {
-        float2 pa = p - a, ba = b - a;
+        float3 pa = p - a, ba = b - a;
         float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-12));
         return length(pa - ba * h);
     }
 
+    // The brush is a sphere (a capsule along the stroke) around the surface point under the pointer, so its
+    // footprint follows the surface: the same world size whatever the angle or distance it is seen from.
     float4 frag_seg3d(v2f_mesh i) : SV_Target
     {
         float3 p = i.wpos;
-        float4 c = mul(_DepthVP, float4(p, 1.0));
-        if (c.w <= 1e-5) return 0;
-        float2 ndc = c.xy / c.w;
-        float2 sp = float2(ndc.x * _Aspect, ndc.y);
-        float eye = _Ortho > 0.5 ? -mul(_DepthV, float4(p, 1.0)).z : c.w;
-        float worldPerNdc = _Ortho > 0.5 ? _WorldPerNdc : _WorldPerNdc * eye;
-
         float cov = 0.0;
         int n = (int)_SegCount;
         for (int k = 0; k < n; k++)
-            cov = max(cov, Falloff(SegDist(sp, _SegA[k].xy, _SegB[k].xy) * worldPerNdc / _Radius));
+            cov = max(cov, Falloff(SegDist(p, _SegA[k].xyz, _SegB[k].xyz) / _Radius));
         if (cov <= 0.0) return 0;
+
+        float4 c = mul(_DepthVP, float4(p, 1.0));
+        if (c.w <= 1e-5) return 0;
+        float2 ndc = c.xy / c.w;
+        float eye = _Ortho > 0.5 ? -mul(_DepthV, float4(p, 1.0)).z : c.w;
 
         // Only surfaces the camera actually sees get paint: nothing leaks through to the far side or under clothes.
         float2 s = ndc * 0.5 + 0.5;

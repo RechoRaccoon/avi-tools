@@ -71,7 +71,11 @@ namespace AviTools
             return d;
         }
 
-        public bool TryGet(Transform t, out Bone bone) => m_ByTransform.TryGetValue(t, out bone);
+        public bool TryGet(Transform t, out Bone bone)
+        {
+            bone = null;
+            return t != null && m_ByTransform.TryGetValue(t, out bone);
+        }
 
         public Vector3 Head(Bone b) => b.t.position;
 

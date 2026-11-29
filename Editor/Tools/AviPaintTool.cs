@@ -13,12 +13,7 @@ namespace AviTools
 
         bool m_HasHover;
         MeshHit m_Hover;
-
-        public override void OnActivated()
-        {
-            base.OnActivated();
-            TextureView.OpenFor(this);
-        }
+        Vector2 m_LastMouse;
 
         public override void OnWillBeDeactivated()
         {
@@ -52,14 +47,13 @@ namespace AviTools
                         if (mat != null) PaintSession.ActiveMaterial = mat;
                         Strokes.Point3D(m_Hover.point);
                     }
+                    m_LastMouse = e.mousePosition;
                     e.Use();
                     break;
 
                 case EventType.MouseDrag:
                     if (GUIUtility.hotControl != id) break;
-                    m_HasHover = Raycast(e.mousePosition, out m_Hover);
-                    if (m_HasHover) Strokes.Point3D(m_Hover.point);
-                    else Strokes.Lift();
+                    Drag(e.mousePosition);
                     e.Use();
                     break;
 
@@ -75,9 +69,31 @@ namespace AviTools
                     break;
 
                 case EventType.Repaint:
-                    if (m_HasHover) DrawCursor(sv.camera, m_Hover.point);
+                    if (m_HasHover) DrawCursor(m_Hover.point, m_Hover.normal);
                     break;
             }
+        }
+
+        /// <summary>
+        /// Follows the pointer across the surface in steps of under half a brush, so a fast stroke hugs the model
+        /// instead of cutting straight between two far apart points.
+        /// </summary>
+        void Drag(Vector2 mouse)
+        {
+            float stepPx = 4f;
+            if (m_HasHover)
+            {
+                float px = PaintSettings.Size * 0.5f / Mathf.Max(HandleUtility.GetHandleSize(m_Hover.point), 1e-6f) * 80f;
+                stepPx = Mathf.Max(stepPx, px * 0.5f);
+            }
+            int steps = Mathf.Clamp(Mathf.CeilToInt((mouse - m_LastMouse).magnitude / stepPx), 1, 64);
+            for (int i = 1; i <= steps; i++)
+            {
+                m_HasHover = Raycast(Vector2.Lerp(m_LastMouse, mouse, (float)i / steps), out m_Hover);
+                if (m_HasHover) Strokes.Point3D(m_Hover.point);
+                else Strokes.Lift();
+            }
+            m_LastMouse = mouse;
         }
 
         /// <summary>[ and ] change the brush size.</summary>
@@ -88,17 +104,20 @@ namespace AviTools
             return false;
         }
 
-        static void DrawCursor(Camera cam, Vector3 p)
+        /// <summary>The brush lies on the surface under the pointer, at its real size there.</summary>
+        static void DrawCursor(Vector3 p, Vector3 n)
         {
-            var toCam = cam.orthographic ? -cam.transform.forward : (cam.transform.position - p).normalized;
             float r = PaintSettings.Size * 0.5f;
             var c = PaintSettings.Erase ? Color.white : PaintSettings.Color;
+            p += n * (r * 0.02f);
+            using (new Handles.DrawingScope(new Color(c.r, c.g, c.b, 0.12f)))
+                Handles.DrawSolidDisc(p, n, r);
             using (new Handles.DrawingScope(new Color(0f, 0f, 0f, 0.6f)))
-                Handles.DrawWireDisc(p, toCam, r * 1.04f, 2.5f);
+                Handles.DrawWireDisc(p, n, r * 1.04f, 2.5f);
             using (new Handles.DrawingScope(new Color(c.r, c.g, c.b, 1f)))
             {
-                Handles.DrawWireDisc(p, toCam, r, 1.5f);
-                if (PaintSettings.Hardness < 0.95f) Handles.DrawWireDisc(p, toCam, r * Mathf.Max(PaintSettings.Hardness, 0.05f), 1f);
+                Handles.DrawWireDisc(p, n, r, 1.5f);
+                if (PaintSettings.Hardness < 0.95f) Handles.DrawWireDisc(p, n, r * Mathf.Max(PaintSettings.Hardness, 0.05f), 1f);
             }
         }
     }

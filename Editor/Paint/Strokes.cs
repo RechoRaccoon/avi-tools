@@ -12,7 +12,7 @@ namespace AviTools
         static readonly List<PaintDoc> s_Docs = new List<PaintDoc>();
         static readonly Dictionary<PaintDoc, List<(AvatarMesh, int)>> s_Parts = new Dictionary<PaintDoc, List<(AvatarMesh, int)>>();
         static readonly HashSet<long> s_Seen = new HashSet<long>();
-        static readonly List<(Vector2 a, Vector2 b)> s_Seg = new List<(Vector2, Vector2)>(1);
+        static readonly List<(Vector3 a, Vector3 b)> s_Seg = new List<(Vector3, Vector3)>(1);
         static readonly Dictionary<long, PaintDoc> s_DocOfPart = new Dictionary<long, PaintDoc>();
         static IReadOnlyList<AvatarMesh> s_Meshes;
         static RenderTexture s_Depth;
@@ -48,11 +48,15 @@ namespace AviTools
             s_HasLast = false;
         }
 
-        /// <summary>Adds a point the brush passed over (a surface hit). Consecutive points are joined.</summary>
+        /// <summary>
+        /// Adds a point the brush passed over (a surface hit). Consecutive points are joined, unless the pointer
+        /// jumped across a gap in depth (from an arm to the body behind it), which would paint through the air between.
+        /// </summary>
         public static void Point3D(Vector3 p)
         {
             if (!s_Active) return;
-            Segment3D(s_HasLast ? s_Last : p, p);
+            bool join = s_HasLast && (p - s_Last).sqrMagnitude <= 4f * Radius * Radius;
+            Segment3D(join ? s_Last : p, p);
             s_Last = p;
             s_HasLast = true;
         }
@@ -60,14 +64,17 @@ namespace AviTools
         /// <summary>The pointer left the model: the next point starts a new segment chain.</summary>
         public static void Lift() => s_HasLast = false;
 
-        static void Segment3D(Vector3 wa, Vector3 wb)
+        static void Segment3D(Vector3 a, Vector3 b)
         {
-            if (!s_View.ToNdc(wa, out var a, out _) || !s_View.ToNdc(wb, out var b, out _)) return;
             float radius = Radius;
+            var box = new Bounds((a + b) * 0.5f, Vector3.zero);
+            box.Encapsulate(a);
+            box.Encapsulate(b);
+            box.Expand(radius * 2f);
 
             foreach (var list in s_Parts.Values) list.Clear();
             s_Seen.Clear();
-            AvatarSession.Bvh.QueryScreen(s_View, a, b, radius, (mi, tri) =>
+            AvatarSession.Bvh.Query(box, (mi, tri) =>
             {
                 var mesh = s_Meshes[mi];
                 int sub = mesh.SubmeshOf(tri);

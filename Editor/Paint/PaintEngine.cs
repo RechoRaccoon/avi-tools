@@ -13,24 +13,8 @@ namespace AviTools
         public bool ortho;
         public Matrix4x4 view;
         public Matrix4x4 viewProj;   // GL convention
-        public float aspect;
-        public float worldPerNdc;    // perspective: tan(fov/2) (times eye depth); orthographic: half height
         public float pixelAngle;     // world size of one pixel at distance 1 (perspective) or absolute (ortho)
         public RenderTexture depth;
-
-        /// <summary>Aspect-corrected NDC of a world point (x scaled so both axes share units). False when behind the camera.</summary>
-        public bool ToNdc(Vector3 world, out Vector2 ndc, out float w)
-        {
-            var c = viewProj * new Vector4(world.x, world.y, world.z, 1f);
-            w = c.w;
-            ndc = default;
-            if (c.w <= 1e-5f) return false;
-            ndc = new Vector2(c.x / c.w * aspect, c.y / c.w);
-            return true;
-        }
-
-        /// <summary>Brush radius in NDC units at the given eye depth.</summary>
-        public float NdcRadius(float radius, float w) => ortho ? radius / worldPerNdc : radius / Mathf.Max(w * worldPerNdc, 1e-6f);
     }
 
     /// <summary>All GPU work of the painter. Stateless apart from cached resources.</summary>
@@ -64,8 +48,6 @@ namespace AviTools
             public static readonly int DepthV = Shader.PropertyToID("_DepthV");
             public static readonly int DepthTex = Shader.PropertyToID("_DepthTex");
             public static readonly int PixelAngle = Shader.PropertyToID("_PixelAngle");
-            public static readonly int Aspect = Shader.PropertyToID("_Aspect");
-            public static readonly int WorldPerNdc = Shader.PropertyToID("_WorldPerNdc");
             public static readonly int Block = Shader.PropertyToID("_Block");
             public static readonly int Rect = Shader.PropertyToID("_Rect");
             public static readonly int Seg2D = Shader.PropertyToID("_Seg2D");
@@ -245,7 +227,7 @@ namespace AviTools
 
         /// <summary>Evaluates brush segments on the posed surface of the given parts, written at their UVs (max blend).</summary>
         public static void Segments3D(RenderTexture target, List<(AvatarMesh mesh, int submesh)> parts,
-            List<(Vector2 a, Vector2 b)> segments, float radius, float hardness, in StrokeView view)
+            List<(Vector3 a, Vector3 b)> segments, float radius, float hardness, in StrokeView view)
         {
             Globals();
             for (int start = 0; start < segments.Count; start += MaxSegments)
@@ -269,8 +251,6 @@ namespace AviTools
                 p.SetMatrix(Id.DepthV, view.view);
                 p.SetTexture(Id.DepthTex, view.depth);
                 p.SetFloat(Id.PixelAngle, view.pixelAngle);
-                p.SetFloat(Id.Aspect, view.aspect);
-                p.SetFloat(Id.WorldPerNdc, view.worldPerNdc);
 
                 var cmd = Cmd;
                 cmd.SetRenderTarget(target);
@@ -356,8 +336,6 @@ namespace AviTools
                 ortho = cam.orthographic,
                 view = v,
                 viewProj = proj * v,
-                aspect = (float)w / h,
-                worldPerNdc = cam.orthographic ? cam.orthographicSize : Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad),
                 pixelAngle = cam.orthographic ? 2f * cam.orthographicSize / h : 2f * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) / h,
                 depth = rt,
             };
