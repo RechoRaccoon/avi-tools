@@ -51,6 +51,8 @@ namespace AviTools
         {
             int id = GUIUtility.GetControlID(hash, FocusType.Passive);
             if (Event.current.type == EventType.Layout) HandleUtility.AddDefaultControl(id);
+            // Something else was picked in the Hierarchy meanwhile: working in the Scene view brings the panel back.
+            else if (Event.current.type == EventType.MouseDown && !AviPanelTarget.IsShown) AviPanelTarget.Show();
             return id;
         }
 
