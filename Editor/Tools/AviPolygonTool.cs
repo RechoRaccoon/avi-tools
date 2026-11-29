@@ -97,6 +97,9 @@ namespace AviTools
 
         void Apply(AvatarMesh mesh, int triangle)
         {
+            // Show the clicked part's material in the texture view, as painting does.
+            var mat = mesh.MaterialOf(mesh.SubmeshOf(triangle));
+            if (mat != null && mat != PaintSession.ActiveMaterial) PaintSession.ActiveMaterial = mat;
             if (!m_Dragged.Add((mesh, mesh.Islands[triangle]))) return;
             if (PolySelection.IsSelected(mesh, triangle) == m_DragSelects) return;
             PolySelection.SetIsland(mesh, triangle, m_DragSelects);
