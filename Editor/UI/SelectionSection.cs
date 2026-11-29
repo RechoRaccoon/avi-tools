@@ -58,7 +58,9 @@ namespace AviTools
         {
             m_History.Refresh();
             bool edit = EditsHidden;
-            m_Hide.text = edit ? "Edit Hidden Polygons" : "Hide Selected";
+            m_Hide.text = edit ? "Edit Hidden Polygons"
+                : PolygonEdit.Revealed && !PolySelection.HasSelection ? "Apply"   // everything deselected: unhide all
+                : "Hide Selected";
             m_Hide.SetEnabled(edit || PolygonEdit.CanHide);
             m_Delete.SetEnabled(PolySelection.HasSelection);
         }
