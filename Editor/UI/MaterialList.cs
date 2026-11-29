@@ -26,6 +26,8 @@ namespace AviTools
                 selectionType = SelectionType.Single,
                 showBorder = true,
             };
+            m_List.style.marginLeft = 0;
+            m_List.style.marginRight = 2;   // the list's border sits past the fields' right edge otherwise
             m_List.style.minHeight = k_Row * 3 + 2;
             m_List.style.maxHeight = k_Row * 9 + 2;
             Add(m_List);

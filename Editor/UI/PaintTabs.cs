@@ -19,7 +19,8 @@ namespace AviTools
             style.flexGrow = 1;
 
             var bar = new Toolbar();
-            bar.style.marginLeft = bar.style.marginRight = 0;
+            // Unity's toolbar sits 2 px wider than the fields around it; pull it in to their edges.
+            bar.style.marginLeft = bar.style.marginRight = 2;
             m_MaterialsTab = Tab("Materials", 0);
             m_LayersTab = Tab("Layers", 1);
             bar.Add(m_MaterialsTab);
