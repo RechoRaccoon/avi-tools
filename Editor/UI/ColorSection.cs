@@ -23,7 +23,7 @@ namespace AviTools
         readonly Texture2D m_BarTex;
         readonly VisualElement m_Wheel, m_WheelShade, m_Marker, m_Bar, m_BarMarker, m_Swatch, m_History;
         readonly TextField m_Hex;
-        float m_Size = 132f;
+        float m_Size = 132f, m_PrevSize = -1f;
         float m_H, m_S, m_V;
         bool m_Dragging, m_Measured;
 
@@ -118,10 +118,17 @@ namespace AviTools
         {
             float width = contentRect.width;
             if (float.IsNaN(width) || width <= 0f) return;
-            float size = Mathf.Floor(Mathf.Max(k_MinWheel, width - k_Bar - k_BarGap - k_Swatch - k_HistoryGap));
-            // Grow only by more than a scrollbar's width: the Inspector's scrollbar coming and going as the wheel
-            // changes height would otherwise resize it back and forth forever.
-            if (m_Measured && (Mathf.Approximately(size, m_Size) || (size > m_Size && size - m_Size < 16f))) return;
+            // Exactly the width left beside the bar and the recent colors, so both edges line up with the rest of the
+            // panel at any size.
+            float size = Mathf.Max(k_MinWheel, width - k_Bar - k_BarGap - k_Swatch - k_HistoryGap);
+            if (m_Measured && Mathf.Abs(size - m_Size) < 0.5f) return;
+            // The Inspector's scrollbar can come and go as the wheel changes height, flipping the width back and
+            // forth: when a size comes straight back to the one before, settle on the smaller of the two.
+            if (m_Measured && Mathf.Abs(size - m_PrevSize) < 0.5f && Mathf.Abs(size - m_Size) < 24f)
+            {
+                if (size >= m_Size) return;
+            }
+            m_PrevSize = m_Size;
             m_Measured = true;
             m_Size = size;
             ApplySize();
