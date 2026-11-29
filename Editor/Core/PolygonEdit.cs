@@ -17,7 +17,7 @@ namespace AviTools
     public static class PolygonEdit
     {
         public const string ShapeName = "HiddenPolygons";
-        const string k_Root = "Assets/Avi Tools";
+        internal const string k_Root = "Assets/Avi Tools";
 
         static bool s_Revealed;
         static readonly Dictionary<Mesh, bool[]> s_HiddenCache = new Dictionary<Mesh, bool[]>();
@@ -239,7 +239,7 @@ namespace AviTools
             Refresh();
         }
 
-        static void Apply(Renderer renderer, MeshFilter filter, Mesh mesh, Dictionary<string, float> weights, string undoName)
+        internal static void Apply(Renderer renderer, MeshFilter filter, Mesh mesh, Dictionary<string, float> weights, string undoName)
         {
             if (renderer == null) return;
             if (renderer is SkinnedMeshRenderer smr)
@@ -261,7 +261,7 @@ namespace AviTools
             }
         }
 
-        static Dictionary<string, float> Weights(SkinnedMeshRenderer smr)
+        internal static Dictionary<string, float> Weights(SkinnedMeshRenderer smr)
         {
             var d = new Dictionary<string, float>();
             if (smr == null || smr.sharedMesh == null) return d;

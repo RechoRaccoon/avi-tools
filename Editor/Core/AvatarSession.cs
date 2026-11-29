@@ -32,7 +32,7 @@ namespace AviTools
         static AvatarSession()
         {
             EditorApplication.hierarchyChanged += MarkDirty;
-            Undo.undoRedoPerformed += MarkDirty;   // may have swapped a mesh back
+            Undo.undoRedoPerformed += () => Rebake();   // may have swapped a mesh back, or put its vertices back
             AssemblyReloadEvents.beforeAssemblyReload += DisposeMeshes;
             EditorApplication.quitting += DisposeMeshes;
         }
@@ -48,6 +48,20 @@ namespace AviTools
 
         /// <summary>Re-reads the avatar's renderers and meshes the next time they are needed.</summary>
         public static void MarkDirty() => s_ListDirty = true;
+
+        static readonly HashSet<Renderer> s_ToBake = new HashSet<Renderer>();
+        static bool s_BakeAll;
+
+        /// <summary>
+        /// Like <see cref="MarkDirty"/>, and also re-bakes the renderer's mesh (every mesh when null) even though
+        /// nothing moved: its vertices were edited in place.
+        /// </summary>
+        public static void Rebake(Renderer renderer = null)
+        {
+            s_ListDirty = true;
+            if (renderer == null) s_BakeAll = true;
+            else s_ToBake.Add(renderer);
+        }
 
         /// <summary>Picks the avatar that contains <paramref name="t"/> (no-op when it is already the avatar).</summary>
         public static void SetAvatarFrom(Transform t)
@@ -120,6 +134,7 @@ namespace AviTools
                     if (old.TryGetValue(r, out var existing) && existing.SourceMesh == mesh)
                     {
                         old.Remove(r);
+                        if (s_BakeAll || s_ToBake.Contains(r)) existing.Refresh(true);
                         s_Meshes.Add(existing);
                         continue;
                     }
@@ -129,6 +144,8 @@ namespace AviTools
                     changed = true;
                 }
             }
+            s_BakeAll = false;
+            s_ToBake.Clear();
             if (old.Count > 0) changed = true;
             foreach (var m in old.Values) m.Dispose();
             s_BvhDirty = true;

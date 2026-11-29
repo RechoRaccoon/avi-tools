@@ -31,6 +31,7 @@ namespace AviTools
         {
             if (!(window is SceneView)) return;
             var e = Event.current;
+            PolygonTransform.OnSceneGUI();
             int id = TakeClicks(s_Hash);
 
             switch (e.GetTypeForControl(id))
