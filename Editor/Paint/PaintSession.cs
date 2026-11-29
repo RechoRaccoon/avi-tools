@@ -34,7 +34,11 @@ namespace AviTools
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
             EditorApplication.wantsToQuit += ConfirmQuit;
             EditorSceneManager.sceneSaved += _ => SaveAll();
-            EditorApplication.delayCall += Restore;
+            EditorApplication.delayCall += () =>
+            {
+                ClearStaleBindings();
+                Restore();
+            };
         }
 
         public static IEnumerable<PaintDoc> Docs => s_Docs.Values;
@@ -86,14 +90,7 @@ namespace AviTools
         /// <summary>Points every renderer slot that uses an open document's material at its live texture.</summary>
         public static void Rebind()
         {
-            s_Block ??= new MaterialPropertyBlock();
-            foreach (var (r, i) in s_Bound)
-            {
-                if (r == null) continue;
-                s_Block.Clear();
-                r.SetPropertyBlock(s_Block, i);
-            }
-            s_Bound.Clear();
+            Unbind();
             if (s_Docs.Count == 0) return;
 
             if (AvatarSession.Avatar == null) return;
@@ -133,8 +130,47 @@ namespace AviTools
             ActiveChanged?.Invoke();
         }
 
+        /// <summary>Gives every renderer slot this session pointed at a live texture its own texture back.</summary>
+        static void Unbind()
+        {
+            s_Block ??= new MaterialPropertyBlock();
+            foreach (var (r, i) in s_Bound)
+            {
+                if (r == null) continue;
+                s_Block.Clear();
+                r.SetPropertyBlock(s_Block, i);
+            }
+            s_Bound.Clear();
+        }
+
+        /// <summary>
+        /// A script reload forgets which slots were bound while the renderers keep their property blocks, now pointing
+        /// at destroyed textures (the model renders as one flat color). Any slot whose main texture override no
+        /// longer exists is cleared.
+        /// </summary>
+        static void ClearStaleBindings()
+        {
+            s_Block ??= new MaterialPropertyBlock();
+            foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>(true))
+            {
+                if (!r.HasPropertyBlock()) continue;
+                var mats = r.sharedMaterials;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    if (mats[i] == null) continue;
+                    r.GetPropertyBlock(s_Block, i);
+                    if (s_Block.isEmpty) continue;
+                    string prop = ProjectIO.MainTextureProperty(mats[i]);
+                    if (prop == null || !s_Block.HasTexture(prop) || s_Block.GetTexture(prop) != null) continue;
+                    s_Block.Clear();
+                    r.SetPropertyBlock(s_Block, i);
+                }
+            }
+        }
+
         static void BeforeReload()
         {
+            Unbind();
             try { ProjectIO.Stash(s_Docs.Values, AvatarSession.Avatar); }
             catch (Exception e) { Debug.LogException(e); }
             foreach (var d in s_Docs.Values) d.Dispose();
