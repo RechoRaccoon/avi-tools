@@ -27,24 +27,53 @@ namespace AviTools
         bool m_Painting;
         Vector2 m_Mouse;
 
-        public static void OpenFor(AviTool tool)
+        /// <summary>
+        /// Opens the view split beside the Scene view, unless the Scene view is maximized (then either view can be
+        /// maximized on its own to focus on it).
+        /// </summary>
+        public static void OpenBesideScene()
         {
-            if (HasOpenInstances<TextureView>()) return;
+            if (!AviTool.PaintingActive || HasOpenInstances<TextureView>()) return;
             var scene = SceneView.lastActiveSceneView;
+            if (scene == null || scene.maximized) return;
+            EnsureMaterial();
             var w = CreateInstance<TextureView>();
             w.titleContent = new GUIContent("Texture", Icons.Paint);
             w.Show();
-            if (scene == null || !SplitDock.DockRight(w, scene))
+            if (!SplitDock.DockRight(w, scene))
             {
-                if (scene != null)
-                {
-                    var r = scene.position;
-                    w.position = new Rect(r.xMax - r.width * 0.4f, r.y, r.width * 0.4f, r.height);
-                }
+                var r = scene.position;
+                w.position = new Rect(r.xMax - r.width * 0.4f, r.y, r.width * 0.4f, r.height);
             }
             s_AutoOpened = true;
-            if (scene != null) scene.Focus();
+            w.m_FreshFrames = 30;
+            scene.Focus();
         }
+
+        static bool s_WasMaximized;
+
+        /// <summary>A painting tool picked while the Scene view was maximized gets its texture view once it is restored.</summary>
+        [InitializeOnLoadMethod]
+        static void WatchMaximize()
+        {
+            EditorApplication.update += () =>
+            {
+                var sv = SceneView.lastActiveSceneView;
+                bool maximized = sv != null && sv.maximized;
+                if (s_WasMaximized && !maximized && sv != null) EditorApplication.delayCall += OpenBesideScene;
+                s_WasMaximized = maximized;
+            };
+        }
+
+        /// <summary>Something to show from the start: the first material of the avatar when none is picked yet.</summary>
+        static void EnsureMaterial()
+        {
+            if (PaintSession.ActiveMaterial != null || AvatarSession.Avatar == null) return;
+            var mats = AvatarSession.Materials();
+            if (mats.Count > 0) PaintSession.ActiveMaterial = mats[0];
+        }
+
+        int m_FreshFrames;
 
         void OnEnable()
         {
@@ -72,17 +101,18 @@ namespace AviTools
 
         void OnDocChanged(PaintDoc _) => Repaint();
 
-        // Keeps the view live while painting in the Scene view.
+        // Keeps the view live while painting in the Scene view, and for a moment after opening (the docked view
+        // otherwise stays blank until the first event reaches it).
         void Tick()
         {
-            if (Strokes.Active) Repaint();
+            if (m_FreshFrames > 0) { m_FreshFrames--; Repaint(); }
+            else if (Strokes.Active) Repaint();
         }
 
         void OnToolChanged()
         {
             // Opened automatically with the paint tool: close again once painting is over.
             if (!s_AutoOpened) return;
-            var t = ToolManager.activeToolType;
             if (AviTool.PaintingActive) return;
             s_AutoOpened = false;
             Close();
@@ -105,6 +135,7 @@ namespace AviTools
             var bg = EditorGUIUtility.isProSkin ? new Color(0.16f, 0.16f, 0.16f) : new Color(0.62f, 0.62f, 0.62f);
             if (e.type == EventType.Repaint) EditorGUI.DrawRect(new Rect(0, 0, position.width, position.height), bg);
 
+            if (PaintSession.ActiveMaterial == null) EnsureMaterial();
             var doc = PaintSession.ActiveDoc;
             if (doc == null) return;
             var r = TextureRect(doc);

@@ -41,6 +41,8 @@ namespace AviTools
         {
             AvatarSession.SetAvatarFromSelection();
             AviPanelTarget.Show();
+            if (this is AviBrushTool || this is AviFillTool || this is AviPolygonTool)
+                EditorApplication.delayCall += TextureView.OpenBesideScene;
             Selection.selectionChanged += OnSelectionChanged;
             SceneView.RepaintAll();
         }
