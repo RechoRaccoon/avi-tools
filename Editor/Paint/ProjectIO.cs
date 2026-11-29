@@ -267,7 +267,7 @@ namespace AviTools
         /// <summary>Keeps unsaved paint across script compiles (Unity reloads every script, and with it all GPU state).</summary>
         public static void Stash(IEnumerable<PaintDoc> docs, Transform avatar)
         {
-            if (Directory.Exists(k_StashRoot)) Directory.Delete(k_StashRoot, true);
+            DeleteStash();
             int n = 0;
             foreach (var doc in docs)
             {
@@ -281,12 +281,22 @@ namespace AviTools
             }
         }
 
+        /// <summary>Removes the stash folder; it may already be gone (another editor callback cleared it first).</summary>
+        static void DeleteStash()
+        {
+            try { if (Directory.Exists(k_StashRoot)) Directory.Delete(k_StashRoot, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
         /// <summary>Re-creates stashed documents. Returns them with the avatar they belonged to.</summary>
         public static List<(PaintDoc doc, Transform avatar)> Unstash()
         {
             var result = new List<(PaintDoc, Transform)>();
-            if (!Directory.Exists(k_StashRoot)) return result;
-            foreach (var dir in Directory.GetDirectories(k_StashRoot))
+            string[] dirs;
+            try { dirs = Directory.Exists(k_StashRoot) ? Directory.GetDirectories(k_StashRoot) : Array.Empty<string>(); }
+            catch (IOException) { return result; }
+            foreach (var dir in dirs)
             {
                 try
                 {
@@ -307,7 +317,7 @@ namespace AviTools
                     Debug.LogWarning("Avi Tools: couldn't restore unsaved paint after the script reload.\n" + e.Message);
                 }
             }
-            Directory.Delete(k_StashRoot, true);
+            DeleteStash();
             return result;
         }
     }

@@ -16,6 +16,7 @@ namespace AviTools
 
         static bool s_Orbiting, s_Panning;
         static Vector3 s_Pivot;
+        static float s_PanDepth;
 
         static CameraOrbit()
         {
@@ -32,6 +33,7 @@ namespace AviTools
                     if (!AviTool.PaintingActive || GUIUtility.hotControl != 0) break;
                     if (e.button == 2)
                     {
+                        s_PanDepth = DepthAt(e.mousePosition, sv);
                         s_Panning = true;
                     }
                     else if (e.button == 1 && !e.alt && !sv.in2DMode && AvatarSession.Avatar != null)
@@ -76,14 +78,25 @@ namespace AviTools
             return any ? b.center : sv.pivot;
         }
 
-        /// <summary>Middle-drag: the scene follows the pointer, as in Unity's own pan.</summary>
+        /// <summary>How far in front of the camera the model is under the pointer (else its middle).</summary>
+        static float DepthAt(Vector2 mouse, SceneView sv)
+        {
+            var t = sv.camera.transform;
+            float d = Vector3.Dot(PivotAt(mouse, sv) - t.position, t.forward);
+            return d > 0.01f ? d : sv.cameraDistance;
+        }
+
+        /// <summary>
+        /// Middle-drag, like the legacy painter: the camera slides sideways so the point grabbed on the model stays
+        /// under the pointer.
+        /// </summary>
         static void Pan(SceneView sv, Vector2 delta)
         {
             var cam = sv.camera;
             float height = Mathf.Max(1f, sv.position.height);
             float perPoint = cam.orthographic
                 ? 2f * cam.orthographicSize / height
-                : 2f * sv.cameraDistance * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) / height;
+                : 2f * s_PanDepth * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) / height;
             var rot = sv.rotation;
             sv.pivot += (rot * Vector3.left * delta.x + rot * Vector3.up * delta.y) * perPoint;
             sv.Repaint();
