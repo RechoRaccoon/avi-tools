@@ -1,0 +1,46 @@
+# Compiles the editor scripts against Unity's own assemblies on every push and pull request,
+# so a compile error is caught here instead of breaking the user's project.
+name: Compile
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    env:
+      UNITY_VERSION: 2022.3.22f1
+      UNITY_CHANGESET: 887be4894c44
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Unity reference assemblies
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/unity-ref
+          key: unity-ref-${{ env.UNITY_VERSION }}-v1
+
+      - name: Download Unity reference assemblies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/unity-ref
+          base="https://download.unity3d.com/download_unity/$UNITY_CHANGESET/LinuxEditorInstaller"
+          url="$base/Unity-$UNITY_VERSION.tar.xz"
+          curl -fsIL "$url" >/dev/null || url="$base/Unity.tar.xz"
+          echo "Downloading $url"
+          curl -fsSL "$url" | tar -xJ -C ~/unity-ref --wildcards \
+            'Editor/Data/Managed/UnityEngine/*' \
+            'Editor/Data/UnityReferenceAssemblies/unity-4.8-api/*'
+          du -sh ~/unity-ref
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Compile editor scripts
+        run: |
+          export CSC=$(find "$DOTNET_ROOT" /usr/share/dotnet -path '*Roslyn/bincore/csc.dll' 2>/dev/null | sort | tail -1)
+          python3 .github/scripts/compile_check.py ~/unity-ref/Editor/Data
