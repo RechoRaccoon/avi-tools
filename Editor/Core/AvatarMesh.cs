@@ -168,42 +168,40 @@ namespace AviTools
         }
 
         /// <summary>
-        /// Connected part id for every triangle, like Blender's "select linked": triangles touching through a shared
-        /// position (UV and normal splits are welded) belong to the same part.
+        /// UV island id for every triangle, like the legacy painter and Blender's UV "select linked": triangles of the
+        /// same submesh that share a UV point belong together, so parts split by a UV seam stay apart even when their
+        /// vertices touch in 3D.
         /// </summary>
         public int[] Islands
         {
             get
             {
                 if (m_Islands != null) return m_Islands;
-                var verts = SourceMesh.vertices;
-                var weld = new int[verts.Length];
-                var map = new Dictionary<Vector3Int, int>(verts.Length);
-                for (int i = 0; i < verts.Length; i++)
-                {
-                    var v = verts[i];
-                    var key = new Vector3Int(Mathf.RoundToInt(v.x * 1e5f), Mathf.RoundToInt(v.y * 1e5f), Mathf.RoundToInt(v.z * 1e5f));
-                    if (!map.TryGetValue(key, out int id)) map.Add(key, id = map.Count);
-                    weld[i] = id;
-                }
-
-                var parent = new int[map.Count];
+                var parent = new int[TriangleCount];
                 for (int i = 0; i < parent.Length; i++) parent[i] = i;
                 int Find(int x)
                 {
                     while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
                     return x;
                 }
-                for (int t = 0; t < TriangleCount; t++)
+                var first = new Dictionary<(int, long, long), int>(TriangleCount);
+                for (int s = 0; s < SubmeshCount; s++)
                 {
-                    int a = Find(weld[Triangles[t * 3]]);
-                    int b = Find(weld[Triangles[t * 3 + 1]]);
-                    int c = Find(weld[Triangles[t * 3 + 2]]);
-                    if (a != b) parent[b] = a;
-                    if (a != c) parent[Find(c)] = Find(a);
+                    first.Clear();
+                    for (int t = SubmeshStart(s), end = SubmeshEnd(s); t < end; t++)
+                    {
+                        for (int k = 0; k < 3; k++)
+                        {
+                            var uv = UV[Triangles[t * 3 + k]];
+                            var key = (s, (long)Mathf.Round(uv.x * 262144f), (long)Mathf.Round(uv.y * 262144f));
+                            if (!first.TryGetValue(key, out int other)) { first.Add(key, t); continue; }
+                            int ra = Find(t), rb = Find(other);
+                            if (ra != rb) parent[ra] = rb;
+                        }
+                    }
                 }
                 var islands = new int[TriangleCount];
-                for (int t = 0; t < TriangleCount; t++) islands[t] = Find(weld[Triangles[t * 3]]);
+                for (int t = 0; t < TriangleCount; t++) islands[t] = Find(t);
                 return m_Islands = islands;
             }
         }

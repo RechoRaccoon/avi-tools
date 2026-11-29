@@ -57,6 +57,7 @@ namespace AviTools
         {
             if (!IsShown) Selection.activeObject = Instance;
             if (InspectorType == null || Resources.FindObjectsOfTypeAll(InspectorType).Length > 0) return;
+            if (AviTool.PaintingActive && Maximized) return;   // the painting tools get no panel over a maximized Scene view
             s_Popup = (EditorWindow)CreateInstance(InspectorType);
             s_Popup.ShowUtility();
             Pin(true);
@@ -71,6 +72,15 @@ namespace AviTools
 
         static bool s_ClosedByUser;
 
+        static bool Maximized
+        {
+            get
+            {
+                var sv = SceneView.lastActiveSceneView;
+                return sv != null && sv.maximized;
+            }
+        }
+
         static void KeepPinned()
         {
             double now = EditorApplication.timeSinceStartup;
@@ -84,12 +94,13 @@ namespace AviTools
                 bool maximized = sv != null && sv.maximized;
                 if (!maximized) { s_ClosedByUser = false; return; }
                 // An Avi tool was already active when the Scene view was maximized: bring the panel along.
-                if (!s_ClosedByUser && AviTool.AnyActive && InspectorType != null && Resources.FindObjectsOfTypeAll(InspectorType).Length == 0)
+                if (!s_ClosedByUser && AviTool.AnyActive && !AviTool.PaintingActive && InspectorType != null && Resources.FindObjectsOfTypeAll(InspectorType).Length == 0)
                     Show();
                 return;
             }
             // The layout came back with an Inspector of its own (the Scene view was restored): ours isn't needed.
             if (Resources.FindObjectsOfTypeAll(InspectorType).Length > 1) { ClosePopup(); return; }
+            if (AviTool.PaintingActive && Maximized) { ClosePopup(); return; }
             Pin(false);
         }
 
