@@ -51,6 +51,7 @@ namespace AviTools
                         Apply(mesh, hit.triangle);
                         GUIUtility.hotControl = id;
                     }
+                    else PolySelection.Clear();   // a click on empty space deselects everything
                     e.Use();
                     break;
 
