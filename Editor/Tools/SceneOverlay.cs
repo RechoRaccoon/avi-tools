@@ -22,8 +22,8 @@ namespace AviTools
         static readonly List<int> s_Idx = new List<int>();
 
         static readonly Color k_Dim = new Color(0.07f, 0.07f, 0.08f, 0.66f);
-        static readonly Color k_HoverAdd = new Color(1f, 1f, 1f, 0.22f);
-        static readonly Color k_HoverRemove = new Color(0f, 0f, 0f, 0.35f);
+        static readonly Color k_HoverAdd = new Color(1f, 1f, 1f, 0.08f);
+        static readonly Color k_HoverRemove = new Color(0f, 0f, 0f, 0.22f);
 
         /// <summary>Set by a tool each frame it wants a part highlighted; cleared with <see cref="ClearHover"/>.</summary>
         public static bool HoverRemoves;

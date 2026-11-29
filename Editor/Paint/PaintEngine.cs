@@ -21,7 +21,7 @@ namespace AviTools
     public static class PaintEngine
     {
         public const int PassSeg3D = 0, PassSeg2D = 1, PassSolid = 2, PassDilate = 3, PassComposite = 4, PassApply = 5,
-            PassCopy = 6, PassSource = 7, PassDepth = 8, PassCopyRegion = 9, PassPasteRegion = 10, PassWire = 11, PassSelDim = 12, PassReduce = 13;
+            PassCopy = 6, PassSource = 7, PassDepth = 8, PassCopyRegion = 9, PassPasteRegion = 10, PassWire = 11, PassSelDim = 12, PassReduce = 13, PassWireShow = 14;
 
         public const int MaxSegments = 16;
 
@@ -299,6 +299,52 @@ namespace AviTools
             cmd.SetRenderTarget(target);
             cmd.DrawMesh(lines, Matrix4x4.identity, Mat, 0, PassWire, p);
             Graphics.ExecuteCommandBuffer(cmd);
+        }
+
+        static Material s_WireShowMat;
+
+        /// <summary>Draws a UV line mask over a texture in the GUI, dark over light texels and light over dark ones.</summary>
+        public static void DrawWire(Rect rect, Texture lines, Texture under)
+        {
+            if (s_WireShowMat == null) s_WireShowMat = new Material(Mat) { hideFlags = HideFlags.HideAndDontSave };
+            Globals();
+            s_WireShowMat.SetTexture("_BgTex", under);
+            Graphics.DrawTexture(rect, lines, s_WireShowMat, PassWireShow);
+        }
+
+        static RenderTexture s_ToneTex;
+        static int s_ToneX = -1, s_ToneY = -1;
+        static bool s_TonePending, s_ToneDark;
+
+        /// <summary>
+        /// A neutral cursor color that stands out on the texel under <paramref name="uv"/>: near black on light
+        /// texels, white on dark ones. The texel is read back asynchronously, so the answer trails by a frame.
+        /// </summary>
+        public static Color CursorTone(RenderTexture tex, Vector2 uv)
+        {
+            if (tex != null && SystemInfo.supportsAsyncGPUReadback && !s_TonePending)
+            {
+                int x = Mathf.Clamp(Mathf.FloorToInt(Mathf.Repeat(uv.x, 1f) * tex.width), 0, tex.width - 1);
+                int y = Mathf.Clamp(Mathf.FloorToInt(Mathf.Repeat(uv.y, 1f) * tex.height), 0, tex.height - 1);
+                if (tex != s_ToneTex || x != s_ToneX || y != s_ToneY)
+                {
+                    s_ToneTex = tex; s_ToneX = x; s_ToneY = y;
+                    s_TonePending = true;
+                    AsyncGPUReadback.Request(tex, 0, x, 1, y, 1, 0, 1, TextureFormat.RGBA32, req =>
+                    {
+                        s_TonePending = false;
+                        if (req.hasError || req.layerCount == 0) return;
+                        var c = req.GetData<Color32>()[0];
+                        float a = c.a / 255f;
+                        float l = (0.299f * c.r + 0.587f * c.g + 0.114f * c.b) / 255f * a + 0.75f * (1f - a);
+                        bool dark = s_ToneDark ? l > 0.45f : l > 0.55f;
+                        if (dark == s_ToneDark) return;
+                        s_ToneDark = dark;
+                        UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
+                    });
+                }
+            }
+            return s_ToneDark ? new Color(0.08f, 0.08f, 0.09f) : Color.white;
         }
 
         /// <summary>Linear eye depth of the avatar as the camera sees it, for occlusion-aware painting.</summary>

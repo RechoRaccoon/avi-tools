@@ -75,7 +75,7 @@ namespace AviTools
                     break;
 
                 case EventType.Repaint:
-                    if (m_HasHover) DrawCursor(m_Hover.point, m_Hover.normal);
+                    if (m_HasHover) DrawCursor(m_Hover.point, m_Hover.normal, Tone(m_Hover));
                     break;
             }
         }
@@ -110,15 +110,31 @@ namespace AviTools
             return false;
         }
 
+        /// <summary>White over dark texture, near black over light texture, read from the texel under the pointer.</summary>
+        static Color Tone(MeshHit hit)
+        {
+            var meshes = AvatarSession.Meshes;
+            if (hit.mesh < 0 || hit.mesh >= meshes.Count) return Color.white;
+            var mesh = meshes[hit.mesh];
+            var doc = PaintSession.Find(mesh.MaterialOf(mesh.SubmeshOf(hit.triangle))) ?? PaintSession.ActiveDoc;
+            var uvs = mesh.UV;
+            var tris = mesh.Triangles;
+            int t = hit.triangle * 3;
+            if (doc == null || uvs == null || t + 2 >= tris.Length || tris[t + 2] >= uvs.Length) return Color.white;
+            var b = hit.barycentric;
+            var uv = uvs[tris[t]] * b.x + uvs[tris[t + 1]] * b.y + uvs[tris[t + 2]] * b.z;
+            return PaintEngine.CursorTone(doc.Display, uv);
+        }
+
         /// <summary>The brush lies on the surface under the pointer, at its real size there.</summary>
-        static void DrawCursor(Vector3 p, Vector3 n)
+        static void DrawCursor(Vector3 p, Vector3 n, Color c)
         {
             float r = PaintSettings.Size * 0.5f;
-            var c = PaintSettings.Erase ? Color.white : PaintSettings.Color;
+            var back = c.grayscale > 0.5f ? new Color(0f, 0f, 0f, 0.35f) : new Color(1f, 1f, 1f, 0.3f);
             p += n * (r * 0.02f);
-            using (new Handles.DrawingScope(new Color(c.r, c.g, c.b, 0.12f)))
+            using (new Handles.DrawingScope(new Color(c.r, c.g, c.b, 0.06f)))
                 Handles.DrawSolidDisc(p, n, r);
-            using (new Handles.DrawingScope(new Color(0f, 0f, 0f, 0.6f)))
+            using (new Handles.DrawingScope(back))
                 Handles.DrawWireDisc(p, n, r * 1.04f, 2.5f);
             using (new Handles.DrawingScope(new Color(c.r, c.g, c.b, 1f)))
             {

@@ -145,7 +145,7 @@ namespace AviTools
                 var sel = Shade(doc);
                 if (sel != null) GUI.DrawTexture(r, sel, ScaleMode.StretchToFill, true);
                 var wire = Wire(doc);
-                if (wire != null) GUI.DrawTexture(r, wire, ScaleMode.StretchToFill, true);
+                if (wire != null) PaintEngine.DrawWire(r, wire, doc.Display);
                 if (Paintable && r.Contains(m_Mouse)) DrawCursor(doc, r);
                 if (Boxing) DrawBox();
             }
@@ -364,10 +364,10 @@ namespace AviTools
         void DrawCursor(PaintDoc doc, Rect r)
         {
             float radius = PaintSettings.Size * 0.5f * doc.TexelsPerMeter * (r.width / doc.Width);
-            var c = PaintSettings.Erase ? Color.white : PaintSettings.Color;
-            Handles.color = new Color(0, 0, 0, 0.6f);
+            var c = PaintEngine.CursorTone(doc.Display, ToUV(r, m_Mouse));
+            Handles.color = c.grayscale > 0.5f ? new Color(0f, 0f, 0f, 0.35f) : new Color(1f, 1f, 1f, 0.3f);
             Handles.DrawWireDisc(m_Mouse, Vector3.forward, radius + 1f);
-            Handles.color = new Color(c.r, c.g, c.b, 1f);
+            Handles.color = c;
             Handles.DrawWireDisc(m_Mouse, Vector3.forward, radius);
         }
 
@@ -432,7 +432,7 @@ namespace AviTools
                 };
             }
             PaintEngine.Clear(m_Wire, Color.clear);
-            if (verts.Count > 0) PaintEngine.Wire(m_Wire, m_Lines, new Color(1f, 1f, 1f, 0.28f));
+            if (verts.Count > 0) PaintEngine.Wire(m_Wire, m_Lines, Color.white);
             return m_Wire;
         }
 

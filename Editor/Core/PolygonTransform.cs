@@ -22,6 +22,7 @@ namespace AviTools
             public Renderer renderer;
             public Mesh mesh;
             public int[] verts;                    // the vertices of the selected polygons
+            public sbyte[] side;                   // per selected vertex: -1 left, 1 right, 0 middle
             public Vector3[] world;                // their world positions when the drag started
             public Matrix4x4[] skin, inverse;      // mesh space to world space, per vertex, and back
             public Vector3[] v0, n0, v1, n1;
@@ -56,6 +57,15 @@ namespace AviTools
         static bool s_HasPivot;
         static int s_PivotSel = -1, s_PivotGeo = -1;
         static Vector3 s_Pivot;
+
+        // Parts on the avatar's left (-X) and right (+X) side, for the mirrored spread and per-side axis scaling.
+        const float k_SideEps = 0.002f;
+        static readonly Dictionary<(AvatarMesh, int), sbyte> s_IslandSide = new Dictionary<(AvatarMesh, int), sbyte>();
+        static bool s_Pair;
+        static readonly Vector3[] s_SidePivot = new Vector3[2];
+        static Vector3 s_Out = Vector3.right;
+        static Vector3 s_AxisScale = Vector3.one;
+        static float s_Spread;
 
         static PolygonTransform()
         {
@@ -100,6 +110,8 @@ namespace AviTools
                 s_Pos = s_Pivot;
                 s_Rot = Tools.pivotRotation == PivotRotation.Local ? AvatarSession.Avatar.rotation : Quaternion.identity;
                 s_Scale = Vector3.one;
+                s_AxisScale = Vector3.one;
+                s_Spread = 0f;
             }
 
             var pos = s_Pos;
@@ -107,18 +119,75 @@ namespace AviTools
             var scale = s_Scale;
             EditorGUI.BeginChangeCheck();
             Handles.TransformHandle(ref pos, ref rot, ref scale);
-            if (EditorGUI.EndChangeCheck())
+            if (EditorGUI.EndChangeCheck() && Begin())
             {
-                if (!s_Dragging) BeginDrag();
-                if (s_Dragging)
+                s_Pos = pos;
+                s_Rot = rot;
+                s_Scale = scale;
+                ApplyDrag();
+            }
+
+            AxisScaleHandles();
+            if (s_Pair) SpreadHandles();
+            if (s_Dragging && GUIUtility.hotControl == 0) EndDrag();
+        }
+
+        static bool Begin()
+        {
+            if (!s_Dragging) BeginDrag();
+            return s_Dragging;
+        }
+
+        static readonly Color k_Spread = new Color(0.35f, 0.85f, 0.85f, 1f);
+
+        /// <summary>Small cubes on the negative axes: drag one to scale the selection along that axis only.</summary>
+        static void AxisScaleHandles()
+        {
+            var at = s_Pos;
+            var rot = s_Rot;
+            float size = HandleUtility.GetHandleSize(at) * 0.7f;
+            var axes = new[] { Vector3.right, Vector3.up, Vector3.forward };
+            var colors = new[] { Handles.xAxisColor, Handles.yAxisColor, Handles.zAxisColor };
+            for (int a = 0; a < 3; a++)
+            {
+                var dir = rot * -axes[a];
+                using (new Handles.DrawingScope(colors[a]))
                 {
-                    s_Pos = pos;
-                    s_Rot = rot;
-                    s_Scale = scale;
-                    ApplyDrag();
+                    EditorGUI.BeginChangeCheck();
+                    float v = Handles.ScaleSlider(s_AxisScale[a], at, dir, Quaternion.LookRotation(dir), size, EditorSnapSettings.scale);
+                    if (EditorGUI.EndChangeCheck() && Begin())
+                    {
+                        s_AxisScale[a] = v;
+                        ApplyDrag();
+                    }
                 }
             }
-            if (s_Dragging && GUIUtility.hotControl == 0) EndDrag();
+        }
+
+        /// <summary>
+        /// With parts selected on both sides of the avatar (both ears, both hands), an arrow on each side pushes them
+        /// apart or pulls them together, mirrored across the avatar's center.
+        /// </summary>
+        static void SpreadHandles()
+        {
+            using (new Handles.DrawingScope(new Color(k_Spread.r, k_Spread.g, k_Spread.b, 0.5f)))
+                Handles.DrawDottedLine(s_SidePivot[0] - s_Out * s_Spread, s_SidePivot[1] + s_Out * s_Spread, 3f);
+            for (int i = 0; i < 2; i++)
+            {
+                var outward = i == 0 ? -s_Out : s_Out;
+                var at = s_SidePivot[i] + outward * s_Spread;
+                float size = HandleUtility.GetHandleSize(at) * 0.6f;
+                using (new Handles.DrawingScope(k_Spread))
+                {
+                    EditorGUI.BeginChangeCheck();
+                    var moved = Handles.Slider(at, outward, size, Handles.ArrowHandleCap, EditorSnapSettings.move.x);
+                    if (EditorGUI.EndChangeCheck() && Begin())
+                    {
+                        s_Spread = Vector3.Dot(moved - s_SidePivot[i], outward);
+                        ApplyDrag();
+                    }
+                }
+            }
         }
 
         static void FindPivot()
@@ -126,23 +195,59 @@ namespace AviTools
             s_PivotSel = PolySelection.Version;
             s_PivotGeo = AvatarSession.GeometryVersion;
             s_HasPivot = false;
+            s_IslandSide.Clear();
+            var avatar = AvatarSession.Avatar;
             var b = new Bounds();
+            var side = new Bounds[2];
+            var hasSide = new bool[2];
+            var islands = new Dictionary<int, (Vector3 sum, int n)>();
             foreach (var m in AvatarSession.Meshes)
             {
                 var mask = PolySelection.MaskOf(m);
                 if (mask == null || m.WorldVertices.Length == 0) continue;
+                var ids = m.Islands;
+                islands.Clear();
                 for (int t = 0; t < mask.Length; t++)
                 {
                     if (mask[t] == 0) continue;
+                    var sum = Vector3.zero;
                     for (int k = 0; k < 3; k++)
                     {
                         var p = m.WorldVertices[m.Triangles[t * 3 + k]];
+                        sum += p;
                         if (!s_HasPivot) { b = new Bounds(p, Vector3.zero); s_HasPivot = true; }
                         else b.Encapsulate(p);
+                    }
+                    islands.TryGetValue(ids[t], out var acc);
+                    islands[ids[t]] = (acc.sum + sum, acc.n + 3);
+                }
+                foreach (var kv in islands)
+                {
+                    var c = kv.Value.sum / kv.Value.n;
+                    float x = avatar != null ? avatar.InverseTransformPoint(c).x : c.x;
+                    sbyte s = x > k_SideEps ? (sbyte)1 : x < -k_SideEps ? (sbyte)-1 : (sbyte)0;
+                    s_IslandSide[(m, kv.Key)] = s;
+                }
+                // Each side's pivot is the middle of its parts, not of single islands.
+                for (int t = 0; t < mask.Length; t++)
+                {
+                    if (mask[t] == 0) continue;
+                    sbyte s = s_IslandSide[(m, ids[t])];
+                    if (s == 0) continue;
+                    int i = s < 0 ? 0 : 1;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        var p = m.WorldVertices[m.Triangles[t * 3 + k]];
+                        if (!hasSide[i]) { side[i] = new Bounds(p, Vector3.zero); hasSide[i] = true; }
+                        else side[i].Encapsulate(p);
                     }
                 }
             }
             s_Pivot = b.center;
+            s_Pair = hasSide[0] && hasSide[1];
+            s_SidePivot[0] = side[0].center;
+            s_SidePivot[1] = side[1].center;
+            s_Out = avatar != null ? avatar.TransformDirection(Vector3.right).normalized : Vector3.right;
         }
 
         // ------------------------------------------------------------------ dragging
@@ -160,14 +265,17 @@ namespace AviTools
                 var mask = PolySelection.MaskOf(m);
                 if (mask == null || m.Renderer == null || m.WorldVertices.Length != m.SourceMesh.vertexCount) continue;
                 var used = new bool[m.SourceMesh.vertexCount];
+                var vertSide = new sbyte[used.Length];
                 int count = 0;
                 for (int t = 0; t < mask.Length; t++)
                 {
                     if (mask[t] == 0) continue;
+                    s_IslandSide.TryGetValue((m, m.Islands[t]), out var s);
                     for (int k = 0; k < 3; k++)
                     {
                         int v = m.Triangles[t * 3 + k];
                         if (!used[v]) { used[v] = true; count++; }
+                        if (s != 0) vertSide[v] = s;
                     }
                 }
                 if (count == 0) continue;
@@ -178,6 +286,7 @@ namespace AviTools
                     renderer = m.Renderer,
                     mesh = mesh,
                     verts = new int[count],
+                    side = new sbyte[count],
                     world = new Vector3[count],
                     v0 = mesh.vertices,
                     n0 = mesh.normals,
@@ -187,6 +296,7 @@ namespace AviTools
                 {
                     if (!used[v]) continue;
                     edit.verts[i] = v;
+                    edit.side[i] = s_Pair ? vertSide[v] : (sbyte)0;
                     edit.world[i] = m.WorldVertices[v];
                     i++;
                 }
@@ -272,6 +382,12 @@ namespace AviTools
         {
             var move = Matrix4x4.TRS(s_Pos, s_Rot, s_Scale) * Matrix4x4.TRS(s_StartPos, s_StartRot, Vector3.one).inverse;
             var turn = s_Rot * Quaternion.Inverse(s_StartRot);
+            // Per-axis scale, in the handle's frame, about each side's own middle when parts sit on both sides.
+            var axes = s_StartRot;
+            var unaxes = Quaternion.Inverse(axes);
+            var k = s_AxisScale;
+            bool axisScale = k != Vector3.one;
+            var inv = new Vector3(SafeInv(k.x), SafeInv(k.y), SafeInv(k.z));
             foreach (var ed in s_Edits)
             {
                 if (ed.mesh == null) continue;
@@ -280,13 +396,27 @@ namespace AviTools
                 {
                     int v = ed.verts[i];
                     var w = ed.world[i];
-                    ed.v1[v] = ed.v0[v] + ed.inverse[i].MultiplyVector(move.MultiplyPoint3x4(w) - w);
+                    int s = ed.side[i];
+                    var p = move.MultiplyPoint3x4(w);
+                    if (axisScale)
+                    {
+                        var c = s < 0 ? s_SidePivot[0] : s > 0 ? s_SidePivot[1] : s_StartPos;
+                        p = c + axes * Vector3.Scale(unaxes * (p - c), k);
+                    }
+                    if (s != 0) p += s_Out * (s * s_Spread);
+                    ed.v1[v] = ed.v0[v] + ed.inverse[i].MultiplyVector(p - w);
                     if (normals)
-                        ed.n1[v] = ed.inverse[i].MultiplyVector(turn * ed.skin[i].MultiplyVector(ed.n0[v])).normalized;
+                    {
+                        var n = turn * ed.skin[i].MultiplyVector(ed.n0[v]);
+                        if (axisScale) n = axes * Vector3.Scale(unaxes * n, inv);
+                        ed.n1[v] = ed.inverse[i].MultiplyVector(n).normalized;
+                    }
                     if (tangents)
                     {
                         var t = ed.t0[v];
-                        var d = ed.inverse[i].MultiplyVector(turn * ed.skin[i].MultiplyVector(t)).normalized;
+                        var d = turn * ed.skin[i].MultiplyVector(t);
+                        if (axisScale) d = axes * Vector3.Scale(unaxes * d, k);
+                        d = ed.inverse[i].MultiplyVector(d).normalized;
                         ed.t1[v] = new Vector4(d.x, d.y, d.z, t.w);
                     }
                 }
@@ -298,6 +428,8 @@ namespace AviTools
             }
             SceneView.RepaintAll();
         }
+
+        static float SafeInv(float x) => Mathf.Abs(x) > 1e-4f ? 1f / x : 1e4f * Mathf.Sign(x == 0f ? 1f : x);
 
         static void EndDrag()
         {

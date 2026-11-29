@@ -286,6 +286,20 @@ Shader "Hidden/AviTools/Paint"
     {
         return float4(0, 0, 0, (1.0 - LoadMask(_MainTex, i.uv)) * 0.62);
     }
+
+    // ---------------------------------------------------------------- texture view UV wireframe
+    // _MainTex holds the line coverage; the lines turn dark over light texels and light over dark ones.
+    Texture2D _BgTex;
+    SamplerState sampler_trilinear_clamp;
+    float4 frag_wireshow(v2f_img i) : SV_Target
+    {
+        float m = _MainTex.Sample(sampler_trilinear_clamp, i.uv).a;
+        float4 b = _BgTex.Sample(sampler_trilinear_clamp, i.uv);
+        float l = dot(ToGamma(b.rgb), float3(0.299, 0.587, 0.114));
+        l = lerp(0.75, l, saturate(b.a));   // see-through texels show the light checkerboard
+        float dark = smoothstep(0.4, 0.6, l);
+        return float4(lerp(1.0, 0.0, dark).xxx, m * lerp(0.38, 0.5, dark));
+    }
     ENDCG
 
     SubShader
@@ -409,6 +423,15 @@ Shader "Hidden/AviTools/Paint"
             CGPROGRAM
             #pragma vertex vert_img
             #pragma fragment frag_reduce
+            #pragma target 4.5
+            ENDCG
+        }
+        Pass // 14 WireShow
+        {
+            Blend SrcAlpha OneMinusSrcAlpha
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment frag_wireshow
             #pragma target 4.5
             ENDCG
         }
