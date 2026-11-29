@@ -58,8 +58,9 @@ namespace AviTools
                             m_DragSelects = true;
                             PolySelection.Clear();
                         }
-                        Apply(mesh, hit.triangle);
                         GUIUtility.hotControl = id;
+                        SceneOverlay.ClearHover();
+                        Apply(mesh, hit.triangle);
                     }
                     else PolySelection.Clear();   // a click on empty space deselects everything
                     e.Use();
@@ -100,12 +101,17 @@ namespace AviTools
             PolySelection.SetIsland(mesh, triangle, m_DragSelects);
         }
 
+        /// <summary>
+        /// Highlights the unselected part under the pointer. Selected parts get no highlight, so clicking a part (or
+        /// taking it out of the selection) changes its shade once instead of flashing through a hover color.
+        /// </summary>
         static void UpdateHover(Vector2 point)
         {
-            if (Raycast(point, out var hover))
+            if (GUIUtility.hotControl == 0 && Raycast(point, out var hover))
             {
                 var mesh = AvatarSession.Meshes[hover.mesh];
-                SceneOverlay.HoverRemoves = PolySelection.IsSelected(mesh, hover.triangle);
+                if (PolySelection.IsSelected(mesh, hover.triangle)) { SceneOverlay.ClearHover(); return; }
+                SceneOverlay.HoverRemoves = false;
                 SceneOverlay.SetHover(mesh, hover.triangle);
             }
             else SceneOverlay.ClearHover();
