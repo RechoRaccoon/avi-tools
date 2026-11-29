@@ -61,22 +61,80 @@ namespace AviTools
                 : new StyleColor(StyleKeyword.Null);
         }
 
-        public static Slider Slider(string label, float min, float max, float value, Action<float> onChange, float labelWidth = 54f)
-        {
-            var s = new Slider(label, min, max) { value = value, showInputField = true };
-            s.style.flexGrow = 1;
-            s.style.marginLeft = s.style.marginRight = 0;
-            s.labelElement.style.minWidth = labelWidth;
-            s.labelElement.style.width = labelWidth;
-            s.RegisterValueChangedCallback(e => onChange(e.newValue));
-            return s;
-        }
+        public static SliderField Slider(string label, float min, float max, float value, Action<float> onChange, float labelWidth = 54f) =>
+            new SliderField(label, min, max, value, onChange, labelWidth);
 
         /// <summary>Calls <paramref name="subscribe"/> while the element is shown and <paramref name="unsubscribe"/> when it goes away.</summary>
         public static void WhileAttached(VisualElement e, Action subscribe, Action unsubscribe)
         {
             e.RegisterCallback<AttachToPanelEvent>(_ => subscribe());
             e.RegisterCallback<DetachFromPanelEvent>(_ => unsubscribe());
+        }
+    }
+
+    /// <summary>
+    /// A labelled slider with its value box, laid out by hand so the box always stays inside the panel: the track
+    /// takes whatever width is left and shrinks first.
+    /// </summary>
+    sealed class SliderField : VisualElement
+    {
+        readonly Slider m_Slider;
+        readonly FloatField m_Field;
+        readonly float m_Min, m_Max;
+
+        public SliderField(string label, float min, float max, float value, Action<float> onChange, float labelWidth)
+        {
+            m_Min = min;
+            m_Max = max;
+            style.flexDirection = FlexDirection.Row;
+            style.alignItems = Align.Center;
+            style.flexGrow = 1;
+            style.flexShrink = 1;
+            style.minWidth = 0;
+
+            var l = new Label(label);
+            l.style.width = labelWidth;
+            l.style.flexShrink = 0;
+            l.style.paddingLeft = 0;
+            l.style.marginLeft = 0;
+            Add(l);
+
+            m_Slider = new Slider(min, max) { value = value };
+            m_Slider.style.flexGrow = 1;
+            m_Slider.style.flexShrink = 1;
+            m_Slider.style.flexBasis = 0;
+            m_Slider.style.minWidth = 20;
+            m_Slider.style.marginLeft = 0;
+            m_Slider.style.marginRight = 4;
+            Add(m_Slider);
+
+            m_Field = new FloatField { value = Round(value), isDelayed = true };
+            m_Field.style.width = 40;
+            m_Field.style.flexShrink = 0;
+            m_Field.style.marginLeft = 0;
+            m_Field.style.marginRight = 0;
+            Add(m_Field);
+
+            m_Slider.RegisterValueChangedCallback(e =>
+            {
+                m_Field.SetValueWithoutNotify(Round(e.newValue));
+                onChange(e.newValue);
+            });
+            m_Field.RegisterValueChangedCallback(e =>
+            {
+                float v = Mathf.Clamp(e.newValue, m_Min, m_Max);
+                m_Field.SetValueWithoutNotify(Round(v));
+                m_Slider.SetValueWithoutNotify(v);
+                onChange(v);
+            });
+        }
+
+        static float Round(float v) => Mathf.Round(v * 10f) / 10f;
+
+        public void SetValueWithoutNotify(float v)
+        {
+            m_Slider.SetValueWithoutNotify(v);
+            m_Field.SetValueWithoutNotify(Round(v));
         }
     }
 }

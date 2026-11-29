@@ -12,7 +12,7 @@ namespace AviTools
         const int k_Row = 30;
 
         readonly EnumField m_Blend;
-        readonly Slider m_Opacity;
+        IntegerField m_Opacity;
         readonly ListView m_List;
         readonly List<PaintLayer> m_View = new List<PaintLayer>();   // top layer first
         readonly Button m_Merge, m_Delete;
@@ -62,13 +62,10 @@ namespace AviTools
             m_Blend.style.marginRight = 4;
             m_Blend.RegisterValueChangedCallback(e => { if (m_Doc != null) LayerOps.SetBlend(m_Doc, m_Doc.Active, (LayerBlend)e.newValue); });
             foot.Add(m_Blend);
-            m_Opacity = new Slider(0f, 100f) { showInputField = true, tooltip = "Layer opacity" };
-            m_Opacity.style.flexGrow = 1;
-            m_Opacity.style.minWidth = 60;
-            m_Opacity.style.marginLeft = 0;
-            m_Opacity.style.marginRight = 4;
-            m_Opacity.RegisterValueChangedCallback(e => { if (m_Doc != null) LayerOps.SetOpacity(m_Doc, m_Doc.Active, e.newValue / 100f); });
-            foot.Add(m_Opacity);
+            foot.Add(OpacityBlock());
+            var spacer = new VisualElement();
+            spacer.style.flexGrow = 1;
+            foot.Add(spacer);
             m_Delete = UIUtil.IconButton(Icons.BuiltIn("TreeEditor.Trash"), "Delete layer", () => { if (m_Doc != null) LayerOps.Delete(m_Doc); }, "-");
             m_Delete.style.marginRight = 0;
             foot.Add(m_Delete);
@@ -111,9 +108,44 @@ namespace AviTools
             int display = doc.Layers.Count - 1 - doc.ActiveIndex;
             if (m_List.selectedIndex != display) m_List.SetSelectionWithoutNotify(new[] { display });
             m_Blend.SetValueWithoutNotify(doc.Active.blend);
-            m_Opacity.SetValueWithoutNotify(Mathf.Round(doc.Active.opacity * 100f));
+            m_Opacity.SetValueWithoutNotify(Mathf.RoundToInt(doc.Active.opacity * 100f));
             m_Merge.SetEnabled(doc.ActiveIndex > 0);
             m_Delete.SetEnabled(doc.Layers.Count > 1);
+        }
+
+        /// <summary>Layer opacity as a block like the blend mode dropdown: "Opacity", then the percentage (drag the label to scrub).</summary>
+        VisualElement OpacityBlock()
+        {
+            m_Opacity = new IntegerField("Opacity") { isDelayed = false, tooltip = "Layer opacity (%)" };
+            m_Opacity.AddToClassList("unity-base-popup-field__input");
+            m_Opacity.style.flexShrink = 0;
+            m_Opacity.style.height = 20;
+            m_Opacity.style.marginLeft = m_Opacity.style.marginRight = 0;
+            m_Opacity.style.paddingLeft = 6;
+            m_Opacity.style.paddingRight = 2;
+            m_Opacity.labelElement.style.minWidth = 0;
+            m_Opacity.labelElement.style.width = StyleKeyword.Auto;
+            m_Opacity.labelElement.style.paddingLeft = 0;
+            m_Opacity.labelElement.style.marginRight = 4;
+            var input = m_Opacity.Q(className: "unity-base-text-field__input") ?? m_Opacity.Q(className: "unity-base-field__input");
+            if (input != null)
+            {
+                input.style.width = 30;
+                input.style.flexGrow = 0;
+                input.style.minWidth = 0;
+            }
+            var pct = new Label("%") { pickingMode = PickingMode.Ignore };
+            pct.style.paddingLeft = 1;
+            pct.style.paddingRight = 2;
+            pct.style.unityTextAlign = TextAnchor.MiddleLeft;
+            m_Opacity.Add(pct);
+            m_Opacity.RegisterValueChangedCallback(e =>
+            {
+                int v = Mathf.Clamp(e.newValue, 0, 100);
+                if (v != e.newValue) m_Opacity.SetValueWithoutNotify(v);
+                if (m_Doc != null) LayerOps.SetOpacity(m_Doc, m_Doc.Active, v / 100f);
+            });
+            return m_Opacity;
         }
 
         VisualElement MakeItem()

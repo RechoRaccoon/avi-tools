@@ -6,7 +6,7 @@ namespace AviTools
     /// <summary>Size, opacity and hardness of the brush. The fill tool only shows opacity.</summary>
     sealed class BrushSection : VisualElement
     {
-        readonly Slider m_Size, m_Opacity, m_Hardness;
+        readonly SliderField m_Size, m_Opacity, m_Hardness;
 
         public BrushSection(bool fill)
         {
