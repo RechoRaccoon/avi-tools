@@ -1,0 +1,26 @@
+{
+  "name": "com.rechoraccoon.avi-tools",
+  "version": "0.1.0",
+  "displayName": "Avi Tools",
+  "description": "Scene view tools for VRChat avatar creators: paint straight onto the avatar with layers, fill parts, select linked polygons to mask painting, and pose the armature with blendshapes.",
+  "unity": "2022.3",
+  "author": {
+    "name": "RechoRaccoon",
+    "url": "https://github.com/RechoRaccoon"
+  },
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "vrchat",
+    "avatar",
+    "texture painting",
+    "posing",
+    "blendshapes"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RechoRaccoon/avi-tools.git"
+  },
+  "documentationUrl": "https://github.com/RechoRaccoon/avi-tools#readme",
+  "changelogUrl": "https://github.com/RechoRaccoon/avi-tools/blob/main/CHANGELOG.md",
+  "vpmDependencies": {}
+}

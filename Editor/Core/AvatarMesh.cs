@@ -1,0 +1,239 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace AviTools
+{
+    /// <summary>
+    /// One renderer of the avatar, with its geometry baked in the current pose. Triangles of every submesh are
+    /// stored back to back, so a single triangle index identifies a polygon across the whole renderer.
+    /// </summary>
+    public sealed class AvatarMesh : IDisposable
+    {
+        public readonly Renderer Renderer;
+        public readonly SkinnedMeshRenderer Skinned;
+        public readonly Mesh SourceMesh;
+
+        /// <summary>The mesh to draw for painting: the posed bake for skinned meshes, the shared mesh otherwise.</summary>
+        public Mesh Baked => Skinned != null ? m_Baked : SourceMesh;
+        /// <summary>Transform from <see cref="Baked"/> space to world space.</summary>
+        public Matrix4x4 Matrix { get; private set; } = Matrix4x4.identity;
+
+        public Vector3[] WorldVertices { get; private set; } = Array.Empty<Vector3>();
+        public Vector2[] UV { get; }
+        public int[] Triangles { get; }
+        public int TriangleCount { get; }
+        public int SubmeshCount { get; }
+        readonly int[] m_SubmeshStart;   // first triangle of each submesh, plus a final end entry
+
+        public bool Pickable => Renderer != null && Renderer.enabled && Renderer.gameObject.activeInHierarchy;
+
+        Mesh m_Baked;
+        readonly List<Vector3> m_Scratch = new List<Vector3>();
+        int[] m_Islands;
+        Mesh m_UVMesh;
+        long m_Signature = long.MinValue;
+
+        public AvatarMesh(Renderer renderer, Mesh mesh)
+        {
+            Renderer = renderer;
+            Skinned = renderer as SkinnedMeshRenderer;
+            SourceMesh = mesh;
+
+            SubmeshCount = mesh.subMeshCount;
+            m_SubmeshStart = new int[SubmeshCount + 1];
+            var all = new List<int>();
+            var tmp = new List<int>();
+            for (int s = 0; s < SubmeshCount; s++)
+            {
+                m_SubmeshStart[s] = all.Count / 3;
+                if (mesh.GetTopology(s) != MeshTopology.Triangles) continue;
+                mesh.GetTriangles(tmp, s);
+                all.AddRange(tmp);
+            }
+            m_SubmeshStart[SubmeshCount] = all.Count / 3;
+            Triangles = all.ToArray();
+            TriangleCount = Triangles.Length / 3;
+
+            var uv = new List<Vector2>();
+            mesh.GetUVs(0, uv);
+            UV = uv.Count == mesh.vertexCount ? uv.ToArray() : new Vector2[mesh.vertexCount];
+
+            if (Skinned != null) m_Baked = new Mesh { name = mesh.name + " (Avi Tools bake)", hideFlags = HideFlags.HideAndDontSave };
+        }
+
+        public int SubmeshStart(int submesh) => m_SubmeshStart[submesh];
+        public int SubmeshEnd(int submesh) => m_SubmeshStart[submesh + 1];
+
+        public int SubmeshOf(int triangle)
+        {
+            int lo = 0, hi = SubmeshCount - 1;
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) >> 1;
+                if (m_SubmeshStart[mid] <= triangle) lo = mid; else hi = mid - 1;
+            }
+            return lo;
+        }
+
+        /// <summary>The material drawn on a submesh (Unity repeats the last submesh for extra materials; those are ignored).</summary>
+        public Material MaterialOf(int submesh)
+        {
+            var mats = Renderer.sharedMaterials;
+            return submesh < mats.Length ? mats[submesh] : null;
+        }
+
+        /// <summary>Cheap fingerprint of everything that moves the surface: bones, blendshapes and the renderer transform.</summary>
+        public long ComputeSignature()
+        {
+            unchecked
+            {
+                long h = 17;
+                void Add(float f) => h = h * 31 + f.GetHashCode();
+                void AddMatrix(Transform t)
+                {
+                    var p = t.position; var r = t.rotation; var s = t.lossyScale;
+                    Add(p.x); Add(p.y); Add(p.z); Add(r.x); Add(r.y); Add(r.z); Add(r.w); Add(s.x); Add(s.y); Add(s.z);
+                }
+                if (Renderer == null) return 0;
+                AddMatrix(Renderer.transform);
+                h = h * 31 + (Pickable ? 1 : 0);
+                if (Skinned != null)
+                {
+                    foreach (var b in Skinned.bones)
+                        if (b != null) AddMatrix(b);
+                    for (int i = 0, n = SourceMesh.blendShapeCount; i < n; i++) Add(Skinned.GetBlendShapeWeight(i));
+                }
+                return h;
+            }
+        }
+
+        /// <summary>Re-bakes the posed surface if anything moved. Returns true when the geometry changed.</summary>
+        public bool Refresh(bool force = false)
+        {
+            long sig = ComputeSignature();
+            if (!force && sig == m_Signature) return false;
+            m_Signature = sig;
+
+            var t = Renderer.transform;
+            if (Skinned != null)
+            {
+                Skinned.BakeMesh(m_Baked, true);
+                Matrix = Matrix4x4.TRS(t.position, t.rotation, Vector3.one);
+                m_Baked.GetVertices(m_Scratch);
+            }
+            else
+            {
+                Matrix = t.localToWorldMatrix;
+                SourceMesh.GetVertices(m_Scratch);
+            }
+
+            int n = m_Scratch.Count;
+            if (WorldVertices.Length != n) WorldVertices = new Vector3[n];
+            var m = Matrix;
+            for (int i = 0; i < n; i++) WorldVertices[i] = m.MultiplyPoint3x4(m_Scratch[i]);
+            return true;
+        }
+
+        /// <summary>
+        /// Connected part id for every triangle, like Blender's "select linked": triangles touching through a shared
+        /// position (UV and normal splits are welded) belong to the same part.
+        /// </summary>
+        public int[] Islands
+        {
+            get
+            {
+                if (m_Islands != null) return m_Islands;
+                var verts = SourceMesh.vertices;
+                var weld = new int[verts.Length];
+                var map = new Dictionary<Vector3Int, int>(verts.Length);
+                for (int i = 0; i < verts.Length; i++)
+                {
+                    var v = verts[i];
+                    var key = new Vector3Int(Mathf.RoundToInt(v.x * 1e5f), Mathf.RoundToInt(v.y * 1e5f), Mathf.RoundToInt(v.z * 1e5f));
+                    if (!map.TryGetValue(key, out int id)) map.Add(key, id = map.Count);
+                    weld[i] = id;
+                }
+
+                var parent = new int[map.Count];
+                for (int i = 0; i < parent.Length; i++) parent[i] = i;
+                int Find(int x)
+                {
+                    while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+                    return x;
+                }
+                for (int t = 0; t < TriangleCount; t++)
+                {
+                    int a = Find(weld[Triangles[t * 3]]);
+                    int b = Find(weld[Triangles[t * 3 + 1]]);
+                    int c = Find(weld[Triangles[t * 3 + 2]]);
+                    if (a != b) parent[b] = a;
+                    if (a != c) parent[Find(c)] = Find(a);
+                }
+                var islands = new int[TriangleCount];
+                for (int t = 0; t < TriangleCount; t++) islands[t] = Find(weld[Triangles[t * 3]]);
+                return m_Islands = islands;
+            }
+        }
+
+        /// <summary>A mesh whose positions are the UVs, with the same submeshes, for drawing straight into texture space.</summary>
+        public Mesh UVMesh
+        {
+            get
+            {
+                if (m_UVMesh != null) return m_UVMesh;
+                m_UVMesh = new Mesh { name = SourceMesh.name + " (UV)", hideFlags = HideFlags.HideAndDontSave, indexFormat = IndexFormat.UInt32 };
+                var pos = new Vector3[UV.Length];
+                for (int i = 0; i < UV.Length; i++) pos[i] = UV[i];
+                m_UVMesh.vertices = pos;
+                m_UVMesh.subMeshCount = SubmeshCount;
+                for (int s = 0; s < SubmeshCount; s++)
+                {
+                    int start = SubmeshStart(s), count = SubmeshEnd(s) - start;
+                    var idx = new int[count * 3];
+                    Array.Copy(Triangles, start * 3, idx, 0, idx.Length);
+                    m_UVMesh.SetTriangles(idx, s, false);
+                }
+                m_UVMesh.bounds = new Bounds(new Vector3(0.5f, 0.5f, 0f), new Vector3(1e4f, 1e4f, 1f));
+                return m_UVMesh;
+            }
+        }
+
+        /// <summary>UV-space mesh holding only the given triangles of one submesh (null when there are none).</summary>
+        public Mesh UVSubset(int submesh, Func<int, bool> include)
+        {
+            var idx = new List<int>();
+            for (int t = SubmeshStart(submesh), end = SubmeshEnd(submesh); t < end; t++)
+            {
+                if (!include(t)) continue;
+                idx.Add(Triangles[t * 3]); idx.Add(Triangles[t * 3 + 1]); idx.Add(Triangles[t * 3 + 2]);
+            }
+            if (idx.Count == 0) return null;
+            var m = new Mesh { hideFlags = HideFlags.HideAndDontSave, indexFormat = IndexFormat.UInt32 };
+            m.vertices = UVMesh.vertices;
+            m.SetTriangles(idx, 0, false);
+            m.bounds = UVMesh.bounds;
+            return m;
+        }
+
+        /// <summary>Area-weighted texels per world meter of a submesh's surface, for a texture of the given width.</summary>
+        public void AccumulateDensity(int submesh, ref double uvArea, ref double worldArea)
+        {
+            var v = WorldVertices;
+            for (int t = SubmeshStart(submesh), end = SubmeshEnd(submesh); t < end; t++)
+            {
+                int a = Triangles[t * 3], b = Triangles[t * 3 + 1], c = Triangles[t * 3 + 2];
+                worldArea += Vector3.Cross(v[b] - v[a], v[c] - v[a]).magnitude * 0.5;
+                var ua = UV[a]; var ub = UV[b]; var uc = UV[c];
+                uvArea += Math.Abs((ub.x - ua.x) * (uc.y - ua.y) - (uc.x - ua.x) * (ub.y - ua.y)) * 0.5;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (m_Baked != null) UnityEngine.Object.DestroyImmediate(m_Baked);
+            if (m_UVMesh != null) UnityEngine.Object.DestroyImmediate(m_UVMesh);
+        }
+    }
+}

@@ -1,0 +1,99 @@
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+
+namespace AviTools
+{
+    /// <summary>
+    /// Select whole connected parts of the avatar, like Blender's "select linked" (L). Click or drag across parts to
+    /// select them; start on a selected part to deselect instead. L / Shift+L select / deselect the part under the
+    /// pointer. Everything else is dimmed and painting stays inside the selection.
+    /// </summary>
+    public sealed class AviPolygonTool : AviTool
+    {
+        static readonly int s_Hash = "AviToolsPolygon".GetHashCode();
+
+        protected override Texture2D Icon => Icons.Polygon;
+        protected override string Title => "Select Polygons";
+
+        bool m_DragSelects;
+        readonly HashSet<(AvatarMesh, int)> m_Dragged = new HashSet<(AvatarMesh, int)>();
+
+        public override void OnWillBeDeactivated()
+        {
+            SceneOverlay.ClearHover();
+            base.OnWillBeDeactivated();
+        }
+
+        public override void OnToolGUI(EditorWindow window)
+        {
+            if (!(window is SceneView)) return;
+            var e = Event.current;
+            int id = TakeClicks(s_Hash);
+
+            switch (e.GetTypeForControl(id))
+            {
+                case EventType.MouseMove:
+                    UpdateHover(e.mousePosition);
+                    break;
+
+                case EventType.MouseDown:
+                    if (e.button != 0 || e.alt) break;
+                    if (PickAvatarIfNone(e)) break;
+                    if (Raycast(e.mousePosition, out var hit))
+                    {
+                        var mesh = AvatarSession.Meshes[hit.mesh];
+                        m_DragSelects = !PolySelection.IsSelected(mesh, hit.triangle);
+                        m_Dragged.Clear();
+                        Apply(mesh, hit.triangle);
+                        GUIUtility.hotControl = id;
+                    }
+                    e.Use();
+                    break;
+
+                case EventType.MouseDrag:
+                    if (GUIUtility.hotControl != id) break;
+                    if (Raycast(e.mousePosition, out var over)) Apply(AvatarSession.Meshes[over.mesh], over.triangle);
+                    e.Use();
+                    break;
+
+                case EventType.MouseUp:
+                    if (GUIUtility.hotControl != id) break;
+                    GUIUtility.hotControl = 0;
+                    UpdateHover(e.mousePosition);
+                    e.Use();
+                    break;
+
+                case EventType.KeyDown:
+                    if (e.keyCode == KeyCode.L && !e.control && !e.command && !e.alt)
+                    {
+                        if (Raycast(e.mousePosition, out var under))
+                        {
+                            PolySelection.SetIsland(AvatarSession.Meshes[under.mesh], under.triangle, !e.shift);
+                            UpdateHover(e.mousePosition);
+                        }
+                        e.Use();
+                    }
+                    break;
+            }
+        }
+
+        void Apply(AvatarMesh mesh, int triangle)
+        {
+            if (!m_Dragged.Add((mesh, mesh.Islands[triangle]))) return;
+            if (PolySelection.IsSelected(mesh, triangle) == m_DragSelects) return;
+            PolySelection.SetIsland(mesh, triangle, m_DragSelects);
+        }
+
+        static void UpdateHover(Vector2 point)
+        {
+            if (Raycast(point, out var hover))
+            {
+                var mesh = AvatarSession.Meshes[hover.mesh];
+                SceneOverlay.HoverRemoves = PolySelection.IsSelected(mesh, hover.triangle);
+                SceneOverlay.SetHover(mesh, hover.triangle);
+            }
+            else SceneOverlay.ClearHover();
+        }
+    }
+}

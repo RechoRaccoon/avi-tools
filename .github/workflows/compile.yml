@@ -44,3 +44,6 @@ jobs:
         run: |
           export CSC=$(find "$DOTNET_ROOT" /usr/share/dotnet -path '*Roslyn/bincore/csc.dll' 2>/dev/null | sort | tail -1)
           python3 .github/scripts/compile_check.py ~/unity-ref/Editor/Data
+
+      - name: Check .meta files
+        run: python3 .github/scripts/check_meta.py
