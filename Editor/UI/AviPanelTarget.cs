@@ -64,14 +64,28 @@ namespace AviTools
         {
             if (s_Popup != null) s_Popup.Close();
             s_Popup = null;
+            s_ClosedByUser = false;
         }
+
+        static bool s_ClosedByUser;
 
         static void KeepPinned()
         {
-            if (s_Popup == null) return;
             double now = EditorApplication.timeSinceStartup;
             if (now < s_NextPin) return;
             s_NextPin = now + 0.2;
+            if (s_Popup == null)
+            {
+                // Closed with its own close button: stay closed until the Scene view is restored.
+                if (!ReferenceEquals(s_Popup, null)) { s_ClosedByUser = true; s_Popup = null; }
+                var sv = SceneView.lastActiveSceneView;
+                bool maximized = sv != null && sv.maximized;
+                if (!maximized) { s_ClosedByUser = false; return; }
+                // An Avi tool was already active when the Scene view was maximized: bring the panel along.
+                if (!s_ClosedByUser && AviTool.AnyActive && InspectorType != null && Resources.FindObjectsOfTypeAll(InspectorType).Length == 0)
+                    Show();
+                return;
+            }
             // The layout came back with an Inspector of its own (the Scene view was restored): ours isn't needed.
             if (Resources.FindObjectsOfTypeAll(InspectorType).Length > 1) { ClosePopup(); return; }
             Pin(false);
