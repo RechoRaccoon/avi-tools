@@ -25,6 +25,7 @@ namespace AviTools
             m_LayersTab = Tab("Layers", 1);
             bar.Add(m_MaterialsTab);
             bar.Add(m_LayersTab);
+            bar.Add(ImportButton());
             Add(bar);
 
             m_Materials = new MaterialList(() => Show(1));
@@ -34,6 +35,36 @@ namespace AviTools
             Add(m_Layers);
 
             Show(SessionState.GetInt(k_Key, 1));
+        }
+
+        /// <summary>Square button that replaces the current material's layers with a .spp / .psd file's.</summary>
+        VisualElement ImportButton()
+        {
+            var b = new ToolbarButton(() =>
+            {
+                var doc = PaintSession.ActiveDoc;
+                if (doc == null) return;
+                LayerImport.Pick(doc);
+                Show(1);
+            }) { tooltip = "Import layers (.psd)" };
+            b.style.flexGrow = 0;
+            b.style.flexShrink = 0;
+            b.style.width = 22;
+            b.style.paddingLeft = b.style.paddingRight = 0;
+            b.style.alignItems = Align.Center;
+            b.style.justifyContent = Justify.Center;
+            var icon = Icons.BuiltIn("Import") ?? Icons.BuiltIn("FolderOpened Icon");
+            if (icon != null)
+            {
+                var img = new Image { image = icon, scaleMode = UnityEngine.ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
+                img.style.width = img.style.height = 16;
+                b.Add(img);
+            }
+            else b.text = "↓";
+
+            void Refresh() => b.SetEnabled(PaintSession.ActiveDoc != null);
+            UIUtil.WhileAttached(b, () => { PaintSession.ActiveChanged += Refresh; Refresh(); }, () => PaintSession.ActiveChanged -= Refresh);
+            return b;
         }
 
         ToolbarToggle Tab(string text, int index)
