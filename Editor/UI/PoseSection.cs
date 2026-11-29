@@ -43,6 +43,8 @@ namespace AviTools
 
             m_List = new ListView(m_Shown, k_Row, MakeItem, BindItem) { selectionType = SelectionType.None };
             m_List.style.marginTop = 2;
+            m_List.style.marginLeft = 0;
+            m_List.style.marginRight = 2;   // same edge as the lists in the paint panel
             m_List.style.flexGrow = 1;
             m_List.style.minHeight = k_Row * 6;
             m_List.style.maxHeight = k_Row * 22;
