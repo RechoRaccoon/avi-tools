@@ -75,8 +75,16 @@ namespace AviTools
                 var smr = s.m_Renderers[r];
                 var source = PrefabUtility.GetCorrespondingObjectFromSource(smr);
                 var w = s.m_Weights[r];
+                var mesh = smr.sharedMesh;
                 for (int i = 0; i < w.Length; i++)
-                    w[i] = source != null && source.sharedMesh == smr.sharedMesh ? source.GetBlendShapeWeight(i) : 0f;
+                {
+                    string name = mesh.GetBlendShapeName(i);
+                    // Hidden polygons stay hidden; a swapped mesh (polygons deleted or hidden) matches its prefab by name.
+                    if (name == PolygonEdit.ShapeName) continue;
+                    int si = source == null || source.sharedMesh == null ? -1
+                        : source.sharedMesh == mesh ? i : source.sharedMesh.GetBlendShapeIndex(name);
+                    w[i] = si >= 0 ? source.GetBlendShapeWeight(si) : 0f;
+                }
             }
             return s;
         }

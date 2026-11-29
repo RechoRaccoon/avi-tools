@@ -31,6 +31,12 @@ namespace AviTools
                 ActiveChanged?.Invoke();
             };
             EditorApplication.hierarchyChanged += Rebind;
+            // A renderer parented to the avatar (or a mesh swapped on it) changes where each material's paint may go.
+            AvatarSession.MeshesChanged += () =>
+            {
+                foreach (var d in s_Docs.Values) d.RebuildCover();
+                Rebind();
+            };
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
             EditorApplication.wantsToQuit += ConfirmQuit;
             EditorSceneManager.sceneSaved += _ => SaveAll();
@@ -114,9 +120,42 @@ namespace AviTools
         public static void SaveAll()
         {
             string avatarName = AvatarSession.Avatar != null ? AvatarSession.Avatar.name : "Avatar";
-            foreach (var doc in s_Docs.Values)
-                if (doc.Dirty) ProjectIO.Save(doc, avatarName);
+            foreach (var doc in new List<PaintDoc>(s_Docs.Values))
+            {
+                if (!doc.Dirty) continue;
+                if (!ProjectIO.IsEditable(doc.Material)) MakeEditable(doc, avatarName);
+                ProjectIO.Save(doc, avatarName);
+            }
             ActiveChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// Materials built into a model, a package or Unity itself (props parented to the avatar often use these) can't
+        /// be changed: the avatar gets its own copy of the material instead, and the paint is saved into that.
+        /// </summary>
+        static void MakeEditable(PaintDoc doc, string avatarName)
+        {
+            var original = doc.Material;
+            var copy = ProjectIO.CopyMaterial(original, avatarName);
+            if (copy == null) return;
+            Unbind();
+            if (AvatarSession.Avatar != null)
+                foreach (var r in AvatarSession.Avatar.GetComponentsInChildren<Renderer>(true))
+                {
+                    var mats = r.sharedMaterials;
+                    bool hit = false;
+                    for (int i = 0; i < mats.Length; i++)
+                        if (mats[i] == original) { mats[i] = copy; hit = true; }
+                    if (!hit) continue;
+                    Undo.RecordObject(r, "Save Paint");
+                    r.sharedMaterials = mats;
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(r);
+                }
+            s_Docs.Remove(original);
+            doc.Retarget(copy);
+            s_Docs[copy] = doc;
+            if (s_Active == original) s_Active = copy;
+            Rebind();
         }
 
         /// <summary>Closes a document, dropping unsaved changes, and shows the material's own texture again.</summary>

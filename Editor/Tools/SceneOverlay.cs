@@ -61,8 +61,7 @@ namespace AviTools
             SceneView.RepaintAll();
         }
 
-        static bool ShowDim =>
-            AviTool.IsActive<AviPaintTool>() || AviTool.IsActive<AviFillTool>() || AviTool.IsActive<AviPolygonTool>();
+        static bool ShowDim => AviTool.PaintingActive;
 
         static void OnSceneGUI(SceneView sv)
         {

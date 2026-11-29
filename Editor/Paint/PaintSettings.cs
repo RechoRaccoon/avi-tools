@@ -49,11 +49,8 @@ namespace AviTools
             set { EditorPrefs.SetFloat(k_Prefix + "Hardness", Mathf.Clamp01(value)); Changed?.Invoke(); }
         }
 
-        public static bool Erase
-        {
-            get => EditorPrefs.GetBool(k_Prefix + "Erase", false);
-            set { EditorPrefs.SetBool(k_Prefix + "Erase", value); Changed?.Invoke(); }
-        }
+        /// <summary>True while the Erase tool is the active tool (set by the tools themselves).</summary>
+        public static bool Erase { get; set; }
 
         public static IReadOnlyList<Color> History
         {

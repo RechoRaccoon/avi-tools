@@ -27,6 +27,16 @@ namespace AviTools
 
         public static bool IsActive<T>() where T : AviTool => ToolManager.activeToolType == typeof(T);
 
+        /// <summary>True while Paint, Erase, Fill or Select Polygons is the active tool.</summary>
+        public static bool PaintingActive
+        {
+            get
+            {
+                var t = ToolManager.activeToolType;
+                return t != null && (typeof(AviBrushTool).IsAssignableFrom(t) || t == typeof(AviFillTool) || t == typeof(AviPolygonTool));
+            }
+        }
+
         public override void OnActivated()
         {
             AvatarSession.SetAvatarFromSelection();

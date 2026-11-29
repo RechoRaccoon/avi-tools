@@ -18,7 +18,7 @@ namespace AviTools
 
         const int k_Row = 20;
 
-        readonly Button m_Undo, m_Redo;
+        readonly HistoryBar m_History;
         readonly ToolbarSearchField m_Search;
         readonly ListView m_List;
         readonly List<Entry> m_All = new List<Entry>();
@@ -30,15 +30,9 @@ namespace AviTools
             style.marginTop = 2;
             style.flexGrow = 1;
 
-            var row = UIUtil.Row(0);
-            m_Undo = UIUtil.IconButton(Icons.Undo, "Undo pose", PoseHistory.Undo, "<");
-            m_Redo = UIUtil.IconButton(Icons.Redo, "Redo pose", PoseHistory.Redo, ">");
-            row.Add(m_Undo);
-            row.Add(m_Redo);
-            var reset = UIUtil.IconButton(Icons.BuiltIn("Refresh"), "Reset pose", PoseHistory.ResetPose, "R");
-            reset.style.marginLeft = 6;
-            row.Add(reset);
-            Add(row);
+            m_History = new HistoryBar(null, PoseHistory.Undo, PoseHistory.Redo, () => PoseHistory.CanUndo, () => PoseHistory.CanRedo,
+                "pose", PoseHistory.ResetPose, "Reset pose");
+            Add(m_History);
 
             m_Search = new ToolbarSearchField();
             m_Search.style.marginTop = 6;
@@ -102,8 +96,7 @@ namespace AviTools
 
         void Refresh()
         {
-            m_Undo.SetEnabled(PoseHistory.CanUndo);
-            m_Redo.SetEnabled(PoseHistory.CanRedo);
+            m_History.Refresh();
             m_List.RefreshItems();
         }
 

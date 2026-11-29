@@ -11,7 +11,7 @@ namespace AviTools
     /// </summary>
     public sealed class PaintDoc : IDisposable
     {
-        public readonly Material Material;
+        public Material Material { get; private set; }
         public readonly string TextureProperty;
         public readonly Texture Source;
         public readonly int Width, Height;
@@ -66,6 +66,13 @@ namespace AviTools
             Cover = PaintEngine.NewMask(width, height, n + " cover");
             StrokeRaw = PaintEngine.NewMask(width, height, n + " stroke raw");
             m_Stroke = PaintEngine.NewMask(width, height, n + " stroke");
+            RebuildCover();
+        }
+
+        /// <summary>Points the document at another material (an editable copy of the one it was opened from).</summary>
+        internal void Retarget(Material material)
+        {
+            Material = material;
             RebuildCover();
         }
 

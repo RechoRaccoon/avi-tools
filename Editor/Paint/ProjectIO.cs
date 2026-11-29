@@ -151,10 +151,34 @@ namespace AviTools
             UnityEngine.Object.DestroyImmediate(tex);
         }
 
-        static string Safe(string s)
+        internal static string Safe(string s)
         {
             foreach (var c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
             return string.IsNullOrWhiteSpace(s) ? "Unnamed" : s.Trim();
+        }
+
+        /// <summary>True when the material is its own .mat file in the project, so it can be changed.</summary>
+        public static bool IsEditable(Material material)
+        {
+            string path = AssetDatabase.GetAssetPath(material);
+            return !string.IsNullOrEmpty(path) && path.StartsWith("Assets/") && path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>A copy of the material saved as a .mat file next to the avatar's painted textures.</summary>
+        public static Material CopyMaterial(Material material, string avatarName)
+        {
+            try
+            {
+                string dir = EnsureFolder(k_OutputRoot + "/" + Safe(avatarName) + "/Materials");
+                var copy = new Material(material) { name = material.name };
+                AssetDatabase.CreateAsset(copy, AssetDatabase.GenerateUniqueAssetPath(dir + "/" + Safe(material.name) + ".mat"));
+                return copy;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"Avi Tools: couldn't make an editable copy of \"{material.name}\".\n{e.Message}", material);
+                return null;
+            }
         }
 
         /// <summary>Writes the texture and its layers, and points the material at the texture. Returns false on failure.</summary>
@@ -199,7 +223,7 @@ namespace AviTools
             return true;
         }
 
-        static string EnsureFolder(string path)
+        internal static string EnsureFolder(string path)
         {
             if (AssetDatabase.IsValidFolder(path)) return path;
             string parent = Path.GetDirectoryName(path)?.Replace('\\', '/');

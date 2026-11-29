@@ -23,13 +23,16 @@ namespace AviTools
         public static event Action AvatarChanged;
         /// <summary>Raised after the posed geometry was re-baked.</summary>
         public static event Action GeometryChanged;
+        /// <summary>Raised when a renderer or mesh was added to, removed from or swapped on the avatar.</summary>
+        public static event Action MeshesChanged;
 
         public static Transform Avatar => s_Avatar != null ? s_Avatar : null;
         public static int GeometryVersion => s_GeometryVersion;
 
         static AvatarSession()
         {
-            EditorApplication.hierarchyChanged += () => s_ListDirty = true;
+            EditorApplication.hierarchyChanged += MarkDirty;
+            Undo.undoRedoPerformed += MarkDirty;   // may have swapped a mesh back
             AssemblyReloadEvents.beforeAssemblyReload += DisposeMeshes;
             EditorApplication.quitting += DisposeMeshes;
         }
@@ -42,6 +45,9 @@ namespace AviTools
                 return s_Meshes;
             }
         }
+
+        /// <summary>Re-reads the avatar's renderers and meshes the next time they are needed.</summary>
+        public static void MarkDirty() => s_ListDirty = true;
 
         /// <summary>Picks the avatar that contains <paramref name="t"/> (no-op when it is already the avatar).</summary>
         public static void SetAvatarFrom(Transform t)
@@ -97,6 +103,7 @@ namespace AviTools
             if (!s_ListDirty) return;
             s_ListDirty = false;
 
+            bool changed = false;
             var old = new Dictionary<Renderer, AvatarMesh>();
             foreach (var m in s_Meshes)
                 if (m.Renderer != null) old[m.Renderer] = m;
@@ -119,12 +126,15 @@ namespace AviTools
                     var am = new AvatarMesh(r, mesh);
                     am.Refresh(true);
                     s_Meshes.Add(am);
+                    changed = true;
                 }
             }
+            if (old.Count > 0) changed = true;
             foreach (var m in old.Values) m.Dispose();
             s_BvhDirty = true;
             s_GeometryVersion++;
             GeometryChanged?.Invoke();
+            if (changed) MeshesChanged?.Invoke();
         }
 
         /// <summary>Re-bakes moved meshes. Cheap when nothing moved. Returns true when anything changed.</summary>

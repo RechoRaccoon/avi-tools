@@ -48,14 +48,19 @@ namespace AviTools
             m_BuiltFor = tool;
             m_Root.Clear();
 
-            if (tool == typeof(AviPaintTool) || tool == typeof(AviFillTool))
+            if (typeof(AviBrushTool).IsAssignableFrom(tool) || tool == typeof(AviFillTool))
             {
                 bool fill = tool == typeof(AviFillTool);
-                m_Root.Add(new ColorSection());
+                bool erase = tool == typeof(AviEraseTool);
+                var colors = erase ? null : new ColorSection();
+                var history = new HistoryBar(colors?.HexRow, PaintHistory.UndoStep, PaintHistory.RedoStep,
+                    () => PaintHistory.CanUndo, () => PaintHistory.CanRedo, "paint");
+                UIUtil.WhileAttached(history, () => { PaintHistory.Changed += history.Refresh; history.Refresh(); },
+                    () => PaintHistory.Changed -= history.Refresh);
+                m_Root.Add(history);
+                if (colors != null) m_Root.Add(colors);
                 m_Root.Add(new BrushSection(fill));
-                m_Root.Add(UIUtil.Separator());
-                m_Root.Add(new MaterialStrip());
-                m_Root.Add(new LayerSection());
+                m_Root.Add(new PaintTabs());
             }
             else if (tool == typeof(AviPolygonTool))
             {

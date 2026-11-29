@@ -11,6 +11,12 @@ namespace AviTools
         protected override Texture2D Icon => Icons.Fill;
         protected override string Title => "Fill";
 
+        public override void OnActivated()
+        {
+            PaintSettings.Erase = false;
+            base.OnActivated();
+        }
+
         public override void OnWillBeDeactivated()
         {
             SceneOverlay.ClearHover();
@@ -42,6 +48,7 @@ namespace AviTools
                         var mesh = AvatarSession.Meshes[hit.mesh];
                         var mat = mesh.MaterialOf(mesh.SubmeshOf(hit.triangle));
                         if (mat != null) PaintSession.ActiveMaterial = mat;
+                        PaintSettings.Erase = false;
                         Strokes.FillIsland(hit);
                     }
                     e.Use();

@@ -30,9 +30,72 @@ namespace AviTools
         static int s_NextSerial = 1;
         static PaintHistoryProxy s_Proxy;
 
+        /// <summary>Raised when a step is added, undone or redone.</summary>
+        public static event Action Changed;
+
         static PaintHistory()
         {
             Undo.undoRedoPerformed += Sync;
+        }
+
+        public static bool CanUndo
+        {
+            get
+            {
+                for (int i = s_Applied - 1; i >= 0; i--) if (s_Steps[i].undo != null) return true;
+                return false;
+            }
+        }
+
+        public static bool CanRedo
+        {
+            get
+            {
+                for (int i = s_Applied; i < s_Steps.Count; i++) if (s_Steps[i].redo != null) return true;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Steps painting back one step, whatever else is on Unity's undo stack. The jump is itself recorded on that
+        /// stack, so Ctrl+Z afterwards brings the step back.
+        /// </summary>
+        public static void UndoStep()
+        {
+            Strokes.End();
+            while (s_Applied > 0)
+            {
+                var step = s_Steps[--s_Applied];
+                if (step.undo == null) continue;   // emptied by a discarded document
+                SafeRun(step.undo);
+                break;
+            }
+            MoveProxy("Undo " + Name());
+        }
+
+        public static void RedoStep()
+        {
+            Strokes.End();
+            while (s_Applied < s_Steps.Count)
+            {
+                var step = s_Steps[s_Applied++];
+                if (step.redo == null) continue;
+                SafeRun(step.redo);
+                break;
+            }
+            MoveProxy("Redo " + Name());
+        }
+
+        static string Name() => s_Applied > 0 && s_Applied <= s_Steps.Count ? s_Steps[s_Applied - 1].name ?? "Paint" : "Paint";
+
+        static void MoveProxy(string name)
+        {
+            if (Proxy.step != AppliedSerial)
+            {
+                Undo.RecordObject(Proxy, name);
+                Proxy.step = AppliedSerial;
+            }
+            Changed?.Invoke();
         }
 
         static PaintHistoryProxy Proxy
@@ -113,6 +176,7 @@ namespace AviTools
             Proxy.step = step.serial;
 
             Trim();
+            Changed?.Invoke();
         }
 
         static void Trim()
@@ -144,6 +208,7 @@ namespace AviTools
                 SafeRun(s_Steps[s_Applied].redo);
                 s_Applied++;
             }
+            Changed?.Invoke();
         }
 
         static void SafeRun(Action a)
@@ -163,6 +228,7 @@ namespace AviTools
                 s_Steps[i].dispose = null;
                 s_Steps[i].bytes = 0;
             }
+            Changed?.Invoke();
         }
     }
 }

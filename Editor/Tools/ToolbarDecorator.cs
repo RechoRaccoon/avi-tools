@@ -5,8 +5,8 @@ namespace AviTools
 {
     /// <summary>
     /// Groups the Avi buttons in the Scene view's Tools overlay: a small gap after Unity's transform tools, then
-    /// Paint / Fill / Select Polygons as one strip, another gap, then Armature on its own. Unity rebuilds the strip on
-    /// layout changes, so this re-applies itself whenever the buttons are recreated.
+    /// Paint / Erase / Fill / Select Polygons / Armature as one strip. Unity rebuilds the strip on layout changes, so
+    /// this re-applies itself whenever the buttons are recreated.
     /// </summary>
     [InitializeOnLoad]
     static class ToolbarDecorator
@@ -40,27 +40,31 @@ namespace AviTools
             var paint = root.Q(nameof(AviPaintTool));
             if (paint == null) return;
             var strip = paint.parent;
-            var fill = strip.Q(nameof(AviFillTool));
-            var poly = strip.Q(nameof(AviPolygonTool));
-            var bone = strip.Q(nameof(AviArmatureTool));
-            if (fill == null || poly == null || bone == null) return;
+            var buttons = new VisualElement[AviToolContext.ToolTypes.Length];
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                buttons[i] = strip.Q(AviToolContext.ToolTypes[i].Name);
+                if (buttons[i] == null) return;
+            }
+            var first = buttons[0];
+            var last = buttons[buttons.Length - 1];
 
             bool vertical = strip.resolvedStyle.flexDirection == FlexDirection.Column ||
                             strip.resolvedStyle.flexDirection == FlexDirection.ColumnReverse;
-            bool upToDate = paint.ClassListContains(k_Marker) && paint.ClassListContains(k_Left) && bone.ClassListContains(k_Alone)
-                            && (vertical ? paint.style.marginTop.value.value == k_Gap : paint.style.marginLeft.value.value == k_Gap);
+            bool upToDate = first.ClassListContains(k_Marker) && first.ClassListContains(k_Left) && last.ClassListContains(k_Right)
+                            && (vertical ? first.style.marginTop.value.value == k_Gap : first.style.marginLeft.value.value == k_Gap)
+                            && (vertical ? last.style.marginTop.value.value == 0f : last.style.marginLeft.value.value == 0f);
             if (upToDate) return;
 
-            Gap(paint, vertical);
-            Gap(bone, vertical);
-            Shape(paint, k_Left);
-            Shape(fill, k_Middle);
-            Shape(poly, k_Right);
-            Shape(bone, k_Alone);
-            paint.AddToClassList(k_Marker);
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                Gap(buttons[i], vertical, i == 0 ? k_Gap : 0f);
+                Shape(buttons[i], i == 0 ? k_Left : i == buttons.Length - 1 ? k_Right : k_Middle);
+            }
+            first.AddToClassList(k_Marker);
 
             // Unity's last transform button is now the end of its own group.
-            int index = strip.IndexOf(paint);
+            int index = strip.IndexOf(first);
             if (index > 0)
             {
                 var prev = strip[index - 1];
@@ -69,10 +73,10 @@ namespace AviTools
             }
         }
 
-        static void Gap(VisualElement e, bool vertical)
+        static void Gap(VisualElement e, bool vertical, float gap)
         {
-            e.style.marginTop = vertical ? k_Gap : 0f;
-            e.style.marginLeft = vertical ? 0f : k_Gap;
+            e.style.marginTop = vertical ? gap : 0f;
+            e.style.marginLeft = vertical ? 0f : gap;
         }
 
         static void Shape(VisualElement e, string cls)

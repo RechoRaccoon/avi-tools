@@ -83,7 +83,7 @@ namespace AviTools
             // Opened automatically with the paint tool: close again once painting is over.
             if (!s_AutoOpened) return;
             var t = ToolManager.activeToolType;
-            if (t == typeof(AviPaintTool) || t == typeof(AviFillTool) || t == typeof(AviPolygonTool)) return;
+            if (AviTool.PaintingActive) return;
             s_AutoOpened = false;
             Close();
         }
@@ -122,7 +122,7 @@ namespace AviTools
             HandleInput(doc, r, e);
         }
 
-        static bool Paintable => ToolManager.activeToolType == typeof(AviPaintTool);
+        static bool Paintable => ToolManager.activeToolType == typeof(AviPaintTool) || ToolManager.activeToolType == typeof(AviEraseTool);
 
         void HandleInput(PaintDoc doc, Rect r, Event e)
         {

@@ -21,6 +21,8 @@ namespace AviTools
 
         public override void OnWillBeDeactivated()
         {
+            PolySelection.EndGroup();
+            PolygonEdit.EndReveal();
             SceneOverlay.ClearHover();
             base.OnWillBeDeactivated();
         }
@@ -45,6 +47,7 @@ namespace AviTools
                         var mesh = AvatarSession.Meshes[hit.mesh];
                         m_DragSelects = !PolySelection.IsSelected(mesh, hit.triangle);
                         m_Dragged.Clear();
+                        PolySelection.BeginGroup();
                         Apply(mesh, hit.triangle);
                         GUIUtility.hotControl = id;
                     }
@@ -60,6 +63,7 @@ namespace AviTools
                 case EventType.MouseUp:
                     if (GUIUtility.hotControl != id) break;
                     GUIUtility.hotControl = 0;
+                    PolySelection.EndGroup();
                     UpdateHover(e.mousePosition);
                     e.Use();
                     break;
