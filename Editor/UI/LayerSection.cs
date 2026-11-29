@@ -113,7 +113,7 @@ namespace AviTools
             m_Delete.SetEnabled(doc.Layers.Count > 1);
         }
 
-        /// <summary>Layer opacity as a block like the blend mode dropdown: "Opacity", then the percentage (drag the label to scrub).</summary>
+        /// <summary>Layer opacity as a block like the blend mode dropdown: "Opacity", then the percentage box (drag the label to scrub).</summary>
         VisualElement OpacityBlock()
         {
             m_Opacity = new IntegerField("Opacity") { isDelayed = false, tooltip = "Layer opacity (%)" };
@@ -134,11 +134,6 @@ namespace AviTools
                 input.style.flexGrow = 0;
                 input.style.minWidth = 0;
             }
-            var pct = new Label("%") { pickingMode = PickingMode.Ignore };
-            pct.style.paddingLeft = 1;
-            pct.style.paddingRight = 2;
-            pct.style.unityTextAlign = TextAnchor.MiddleLeft;
-            m_Opacity.Add(pct);
             m_Opacity.RegisterValueChangedCallback(e =>
             {
                 int v = Mathf.Clamp(e.newValue, 0, 100);
