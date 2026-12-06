@@ -380,34 +380,62 @@ namespace AviTools
                 for (int k = 2; !usedNames.Add(n); k++) n = boneList[i].name + "." + k.ToString("000");
                 boneNames[i] = n;
             }
+            // Bone tails follow Unity's skeleton: each bone points at the child that continues its chain (from the
+            // humanoid mapping when there is one, so Hips points up to Spine, UpperArm to LowerArm and so on), and
+            // end bones (head, toes, finger tips) continue their parent's direction at a fraction of its length.
+            var next = HumanoidChain(avatar);
+            var tails = new Vector3[boneList.Count];
             for (int i = 0; i < boneList.Count; i++)
             {
                 var t = boneList[i];
-                // Chains (one child bone) point at the child, like Blender's own rigs. Bones that branch or end
-                // (hips, chest, head, tips) get a short bone along their parent's direction, so no long line
-                // crosses the model.
                 Vector3 head = t.position, tail;
-                Transform only = null;
-                int kids = 0;
-                float nearest = float.MaxValue;
-                for (int c = 0; c < t.childCount; c++)
-                {
-                    var ch = t.GetChild(c);
-                    if (!boneIndex.ContainsKey(ch)) continue;
-                    kids++;
-                    only = ch;
-                    float d = (ch.position - head).magnitude;
-                    if (d > 1e-4f) nearest = Mathf.Min(nearest, d);
-                }
                 bool hasParent = t.parent != null && boneIndex.ContainsKey(t.parent);
-                if (kids == 1 && (only.position - head).sqrMagnitude > 1e-8f) tail = only.position;
+                Vector3 parentDir = hasParent ? head - t.parent.position : Vector3.zero;
+                float parentLen = 0f;
+                if (hasParent)
+                {
+                    int pi = boneIndex[t.parent];
+                    Vector3 pv = tails[pi] - t.parent.position;
+                    parentLen = pv.magnitude;
+                    if (parentDir.sqrMagnitude < 1e-10f) parentDir = pv;
+                }
+
+                Transform target = null;
+                if (next.TryGetValue(t, out var hn))
+                {
+                    if (hn != null && (hn.position - head).sqrMagnitude > 1e-10f) target = hn;
+                }
                 else
                 {
-                    Vector3 dirV = hasParent ? head - t.parent.position : Vector3.up;
-                    if (dirV.sqrMagnitude < 1e-8f) dirV = Vector3.up;
-                    float len = nearest < float.MaxValue ? nearest * 0.5f : hasParent ? dirV.magnitude * 0.5f : 0.1f;
-                    tail = head + dirV.normalized * Mathf.Clamp(len, 0.01f, 0.08f);
+                    // No humanoid hint: one child is the chain; with several, take the one that best continues the
+                    // parent's direction (or points most upward at the root).
+                    Vector3 refDir = parentDir.sqrMagnitude > 1e-10f ? parentDir.normalized : Vector3.up;
+                    float best = float.NegativeInfinity;
+                    int kids = 0;
+                    Transform onlyKid = null;
+                    for (int c = 0; c < t.childCount; c++)
+                    {
+                        var ch = t.GetChild(c);
+                        if (!boneIndex.ContainsKey(ch)) continue;
+                        Vector3 d = ch.position - head;
+                        if (d.sqrMagnitude < 1e-10f) continue;
+                        kids++;
+                        onlyKid = ch;
+                        float score = Vector3.Dot(d.normalized, refDir);
+                        if (score > best) { best = score; target = ch; }
+                    }
+                    if (kids == 1) target = onlyKid;
+                    else if (kids > 1 && best < 0.3f) target = null; // children fan out sideways: treat as an end
                 }
+
+                if (target != null) tail = target.position;
+                else
+                {
+                    Vector3 ext = parentDir.sqrMagnitude > 1e-10f ? parentDir.normalized : Vector3.up;
+                    float len = parentLen > 1e-5f ? parentLen * 0.5f : 0.05f;
+                    tail = head + ext * Mathf.Clamp(len, 0.005f, 0.15f);
+                }
+                tails[i] = tail;
                 man.bones.Add(new BoneJ
                 {
                     name = boneNames[i],
@@ -459,6 +487,52 @@ namespace AviTools
         /// One mesh in Blender space as it stands in the scene: positions, normals, UVs, triangles with their material
         /// slot, the four strongest bone weights per vertex, then each blend shape as (count, indices, deltas).
         /// </summary>
+        // For a humanoid avatar, the bone each body bone should point at, from the Animator's humanoid mapping.
+        static Dictionary<Transform, Transform> HumanoidChain(GameObject avatar)
+        {
+            var map = new Dictionary<Transform, Transform>();
+            var anim = avatar.GetComponent<Animator>();
+            if (anim == null || !anim.isHuman || anim.avatar == null) return map;
+            Transform Get(HumanBodyBones b) => anim.GetBoneTransform(b);
+            Transform First(params HumanBodyBones[] bs) { foreach (var b in bs) { var t = Get(b); if (t != null) return t; } return null; }
+            void Link(HumanBodyBones from, params HumanBodyBones[] to)
+            {
+                var f = Get(from);
+                if (f == null || map.ContainsKey(f)) return;
+                var t = First(to);
+                if (t != null && t.IsChildOf(f)) map[f] = t;
+            }
+            Link(HumanBodyBones.Hips, HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.UpperChest, HumanBodyBones.Neck, HumanBodyBones.Head);
+            Link(HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.UpperChest, HumanBodyBones.Neck, HumanBodyBones.Head);
+            Link(HumanBodyBones.Chest, HumanBodyBones.UpperChest, HumanBodyBones.Neck, HumanBodyBones.Head);
+            Link(HumanBodyBones.UpperChest, HumanBodyBones.Neck, HumanBodyBones.Head);
+            Link(HumanBodyBones.Neck, HumanBodyBones.Head);
+            foreach (bool left in new[] { true, false })
+            {
+                HumanBodyBones S(HumanBodyBones l, HumanBodyBones r) => left ? l : r;
+                Link(S(HumanBodyBones.LeftShoulder, HumanBodyBones.RightShoulder), S(HumanBodyBones.LeftUpperArm, HumanBodyBones.RightUpperArm));
+                Link(S(HumanBodyBones.LeftUpperArm, HumanBodyBones.RightUpperArm), S(HumanBodyBones.LeftLowerArm, HumanBodyBones.RightLowerArm));
+                Link(S(HumanBodyBones.LeftLowerArm, HumanBodyBones.RightLowerArm), S(HumanBodyBones.LeftHand, HumanBodyBones.RightHand));
+                Link(S(HumanBodyBones.LeftHand, HumanBodyBones.RightHand),
+                    S(HumanBodyBones.LeftMiddleProximal, HumanBodyBones.RightMiddleProximal),
+                    S(HumanBodyBones.LeftRingProximal, HumanBodyBones.RightRingProximal),
+                    S(HumanBodyBones.LeftIndexProximal, HumanBodyBones.RightIndexProximal));
+                Link(S(HumanBodyBones.LeftUpperLeg, HumanBodyBones.RightUpperLeg), S(HumanBodyBones.LeftLowerLeg, HumanBodyBones.RightLowerLeg));
+                Link(S(HumanBodyBones.LeftLowerLeg, HumanBodyBones.RightLowerLeg), S(HumanBodyBones.LeftFoot, HumanBodyBones.RightFoot));
+                Link(S(HumanBodyBones.LeftFoot, HumanBodyBones.RightFoot), S(HumanBodyBones.LeftToes, HumanBodyBones.RightToes));
+            }
+            for (int b = (int)HumanBodyBones.LeftThumbProximal; b <= (int)HumanBodyBones.RightLittleDistal; b++)
+            {
+                // Proximal -> Intermediate -> Distal in each finger; Distal is an end bone.
+                int phal = (b - (int)HumanBodyBones.LeftThumbProximal) % 3;
+                if (phal < 2) Link((HumanBodyBones)b, (HumanBodyBones)(b + 1));
+            }
+            // The head ends the spine: it continues the neck instead of pointing at an eye or hair bone.
+            var headBone = Get(HumanBodyBones.Head);
+            if (headBone != null && !map.ContainsKey(headBone)) map[headBone] = null;
+            return map;
+        }
+
         static void WriteMesh(Renderer r, Mesh mesh, string path, MeshJ mj, Dictionary<Transform, int> boneIndex)
         {
             int n = mesh.vertexCount;
@@ -673,8 +747,6 @@ if man['bones']:
     arm = bpy.data.armatures.new(man['name'] + ' Armature')
     arm_obj = bpy.data.objects.new('Armature', arm)
     root.objects.link(arm_obj)
-    arm.display_type = 'STICK'
-    arm_obj.show_in_front = False
     vl.objects.active = arm_obj
     arm_obj.select_set(True, view_layer=vl)
     with override(active_object=arm_obj, object=arm_obj, selected_objects=[arm_obj]):
