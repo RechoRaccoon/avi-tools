@@ -164,6 +164,44 @@ namespace AviTools
             return !string.IsNullOrEmpty(path) && path.StartsWith("Assets/") && path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>
+        /// Extracts a material embedded in a model (FBX, Blend...) into a .mat file in a Materials folder beside the
+        /// model and remaps the model to it, so every use of the model now draws with that file. Null when the
+        /// material isn't a model's or the model can't be changed.
+        /// </summary>
+        public static Material ExtractFromModel(Material material)
+        {
+            string modelPath = AssetDatabase.GetAssetPath(material);
+            if (string.IsNullOrEmpty(modelPath) || !modelPath.StartsWith("Assets/")) return null;
+            if (!(AssetImporter.GetAtPath(modelPath) is ModelImporter importer)) return null;
+            try
+            {
+                string dir = EnsureFolder(Path.GetDirectoryName(modelPath).Replace('\\', '/') + "/Materials");
+                string dst = dir + "/" + Safe(material.name) + ".mat";
+                var existing = AssetDatabase.LoadAssetAtPath<Material>(dst);
+                if (existing == null)
+                {
+                    string error = AssetDatabase.ExtractAsset(material, dst);
+                    if (!string.IsNullOrEmpty(error))
+                    {
+                        Debug.LogWarning($"Avi Tools: couldn't extract \"{material.name}\" from its model.\n{error}", material);
+                        return null;
+                    }
+                    existing = AssetDatabase.LoadAssetAtPath<Material>(dst);
+                }
+                if (existing == null) return null;
+                importer.AddRemap(new AssetImporter.SourceAssetIdentifier(typeof(Material), material.name), existing);
+                AssetDatabase.WriteImportSettingsIfDirty(modelPath);
+                AssetDatabase.ImportAsset(modelPath, ImportAssetOptions.ForceUpdate);
+                return existing;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"Avi Tools: couldn't extract \"{material.name}\" from its model.\n{e.Message}", material);
+                return null;
+            }
+        }
+
         /// <summary>A copy of the material saved as a .mat file next to the avatar's painted textures.</summary>
         public static Material CopyMaterial(Material material, string avatarName)
         {

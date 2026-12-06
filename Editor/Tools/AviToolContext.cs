@@ -14,7 +14,7 @@ namespace AviTools
     {
         public static readonly Type[] ToolTypes =
         {
-            typeof(AviPaintTool), typeof(AviEraseTool), typeof(AviFillTool), typeof(AviPolygonTool), typeof(AviArmatureTool),
+            typeof(AviPaintTool), typeof(AviEraseTool), typeof(AviFillTool), typeof(AviPolygonTool), typeof(AviArmatureTool), typeof(AviOptimizerTool),
         };
 
         public override IEnumerable<Type> GetAdditionalToolTypes() => ToolTypes;

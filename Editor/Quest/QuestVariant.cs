@@ -1,0 +1,171 @@
+using System;
+using UnityEditor;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace AviTools
+{
+    /// <summary>
+    /// Hierarchy right-click > Create Quest Compatible Variant: duplicates the avatar, places the copy to its right
+    /// with a little space between their hands in T-pose, names them "Name/PC" and "Name/Quest" (the VRChat SDK's
+    /// variant naming), and converts the copy's materials, textures, meshes and outlines for Quest. The PC avatar
+    /// and its assets are never changed apart from the /PC name.
+    /// </summary>
+    static class QuestVariant
+    {
+        const string k_Menu = "GameObject/Create Quest Compatible Variant";
+
+        [MenuItem(k_Menu, false, 0)]
+        static void Menu(MenuCommand cmd)
+        {
+            // A context-menu command runs once per selected object: only act once.
+            if (cmd.context != null && Selection.gameObjects.Length > 1 && cmd.context != Selection.activeGameObject) return;
+            var go = cmd.context as GameObject ?? Selection.activeGameObject;
+            if (go != null) Create(go);
+        }
+
+        [MenuItem(k_Menu, true)]
+        static bool MenuValid()
+        {
+            var go = Selection.activeGameObject;
+            return go != null && !EditorUtility.IsPersistent(go) && !Application.isPlaying;
+        }
+
+        [MenuItem("Tools/Avi Tools/Quest Variant Settings…", false, 200)]
+        static void OpenSettings() => QuestVariantSettings.Open();
+
+        public static GameObject Create(GameObject picked)
+        {
+            if (picked == null || EditorUtility.IsPersistent(picked) || Application.isPlaying) return null;
+            var root = AvatarSession.FindAvatarRoot(picked.transform).gameObject;
+            var options = QuestOptions.Load();
+
+            // Unsaved paint on the PC avatar belongs in its textures before they are copied.
+            if (PaintSession.AnyDirty) PaintSession.SaveAll();
+
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName("Create Quest Compatible Variant");
+            int group = Undo.GetCurrentGroup();
+            GameObject quest = null;
+            QuestConverter.Report report = null;
+            try
+            {
+                EditorUtility.DisplayProgressBar("Create Quest Variant", "Duplicating " + root.name, 0f);
+                SplitName(root.name, out string baseName, out string suffix);
+                if (suffix == null)
+                {
+                    Undo.RecordObject(root, "Create Quest Compatible Variant");
+                    root.name = baseName + "/PC";
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(root);
+                }
+
+                quest = Duplicate(root);
+                quest.name = baseName + "/Quest";
+                PlaceBeside(root, quest);
+
+                string folder = UniqueFolder("Assets/Avi Tools/Quest/" + ProjectIO.Safe(baseName));
+                report = QuestConverter.Run(quest, folder, options);
+                Debug.Log($"Avi Tools: Quest variant of \"{baseName}\" made in {folder}.", quest);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                EditorUtility.ClearProgressBar();
+                EditorUtility.DisplayDialog("Create Quest Variant", "Something went wrong while making the Quest variant:\n\n" + e.Message +
+                    "\n\nThe PC avatar wasn't changed. Ctrl+Z removes the half-made copy.", "OK");
+                return quest;
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+                Undo.CollapseUndoOperations(group);
+            }
+
+            Selection.activeGameObject = quest;
+            EditorGUIUtility.PingObject(quest);
+            if (report != null)
+            {
+                string msg = $"{quest.name} is ready.\n\n" +
+                             $"{report.materials} Quest material{(report.materials == 1 ? "" : "s")}" +
+                             (report.combined > 0 ? $" ({report.combined} combined into one)" : "") +
+                             $", {report.textures} texture{(report.textures == 1 ? "" : "s")} (about {report.androidBytes / (1024f * 1024f):0.0} MB on Quest)" +
+                             (report.outlined > 0 ? $", outlines on {report.outlined} material slot{(report.outlined == 1 ? "" : "s")}" : "") + ".";
+                if (report.notes.Count > 0) msg += "\n\n• " + string.Join("\n• ", report.notes);
+                EditorUtility.DisplayDialog("Create Quest Variant", msg, "OK");
+            }
+            return quest;
+        }
+
+        /// <summary>"Name/PC" → ("Name", "PC"); "Name" → ("Name", null).</summary>
+        public static void SplitName(string name, out string baseName, out string suffix)
+        {
+            int i = name.LastIndexOf('/');
+            if (i > 0 && i < name.Length - 1)
+            {
+                baseName = name.Substring(0, i).TrimEnd();
+                suffix = name.Substring(i + 1).Trim();
+            }
+            else
+            {
+                baseName = name.TrimEnd('/', ' ');
+                suffix = null;
+            }
+        }
+
+        /// <summary>Duplicates like Ctrl+D (prefab connections kept, undoable), right after the original.</summary>
+        static GameObject Duplicate(GameObject root)
+        {
+            Selection.objects = new Object[] { root };
+            GameObject copy = null;
+            try
+            {
+                Unsupported.DuplicateGameObjectsUsingPasteboard();
+                copy = Selection.activeGameObject;
+            }
+            catch (Exception) { copy = null; }
+            if (copy == null || copy == root)
+            {
+                copy = Object.Instantiate(root, root.transform.parent);
+                Undo.RegisterCreatedObjectUndo(copy, "Create Quest Compatible Variant");
+            }
+            copy.transform.SetSiblingIndex(root.transform.GetSiblingIndex() + 1);
+            return copy;
+        }
+
+        /// <summary>
+        /// Moves the copy along the avatar's right by its full width plus a gap, so the T-posed hands sit a little
+        /// apart (about 1 to 1.5 units for most avatars, more for big ones).
+        /// </summary>
+        static void PlaceBeside(GameObject original, GameObject copy)
+        {
+            var t = original.transform;
+            Vector3 right = t.right;
+            float min = float.MaxValue, max = float.MinValue;
+            foreach (var r in original.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!(r is SkinnedMeshRenderer || r is MeshRenderer)) continue;
+                var b = r.bounds;
+                for (int i = 0; i < 8; i++)
+                {
+                    var c = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                    float d = Vector3.Dot(c - t.position, right);
+                    min = Mathf.Min(min, d);
+                    max = Mathf.Max(max, d);
+                }
+            }
+            float width = max > min ? max - min : 1.2f;
+            float offset = width + Mathf.Max(0.08f, width * 0.08f);
+            Undo.RecordObject(copy.transform, "Create Quest Compatible Variant");
+            copy.transform.position = t.position + right * offset;
+            copy.transform.rotation = t.rotation;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(copy.transform);
+        }
+
+        static string UniqueFolder(string path)
+        {
+            string candidate = path;
+            for (int i = 2; AssetDatabase.IsValidFolder(candidate); i++) candidate = path + " " + i;
+            return ProjectIO.EnsureFolder(candidate);
+        }
+    }
+}
