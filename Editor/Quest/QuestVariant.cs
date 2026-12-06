@@ -39,6 +39,11 @@ namespace AviTools
             if (picked == null || EditorUtility.IsPersistent(picked) || Application.isPlaying) return null;
             var root = AvatarSession.FindAvatarRoot(picked.transform).gameObject;
             var options = QuestOptions.Load();
+            if (QuestConverter.FindToonStandard() == null)
+            {
+                EditorUtility.DisplayDialog("Create Quest Variant", "VRChat's Toon Standard shader wasn't found in this project. Update the VRChat SDK (3.8.1 or newer) in the Creator Companion, then try again.\n\nNothing was changed.", "OK");
+                return null;
+            }
 
             // Unsaved paint on the PC avatar belongs in its textures before they are copied.
             if (PaintSession.AnyDirty) PaintSession.SaveAll();
@@ -87,7 +92,6 @@ namespace AviTools
             {
                 string msg = $"{quest.name} is ready.\n\n" +
                              $"{report.materials} Quest material{(report.materials == 1 ? "" : "s")}" +
-                             (report.combined > 0 ? $" ({report.combined} combined into one)" : "") +
                              $", {report.textures} texture{(report.textures == 1 ? "" : "s")} (about {report.androidBytes / (1024f * 1024f):0.0} MB on Quest)" +
                              (report.outlined > 0 ? $", outlines on {report.outlined} material slot{(report.outlined == 1 ? "" : "s")}" : "") + ".";
                 if (report.notes.Count > 0) msg += "\n\n• " + string.Join("\n• ", report.notes);

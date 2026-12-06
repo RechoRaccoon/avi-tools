@@ -1,4 +1,4 @@
-// Avi Tools Quest bake: draws one material's textures into its region of a combined (atlas) texture.
+// Avi Tools Quest bake: renders a texture (color, or a normal map unpacked to plain RGB) for Quest copies and detail measuring.
 // Region coordinate t (0..1 over the region's content) samples the source at t * _ST.xy + _ST.zw, clamped at the
 // region's padding so edges bleed outward instead of wrapping.
 Shader "Hidden/AviTools/QuestBake"

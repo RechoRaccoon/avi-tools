@@ -16,7 +16,6 @@ namespace AviTools
         static bool? s_Mobile;
         static UploadSize.Result s_LastMeasure;
         static GameObject s_LastMeasured;
-        static readonly Dictionary<Mesh, long> s_ShapeBytes = new Dictionary<Mesh, long>();
 
         readonly Label m_Name;
         readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Variant;
@@ -168,7 +167,7 @@ namespace AviTools
             }
             else
             {
-                long estimate = stats.textureBytes + MeshBytes(avatar);
+                long estimate = stats.textureBytes + AvatarStats.MeshBytes(avatar);
                 m_Size.Add(SizeRow("Uncompressed (estimate)", estimate, uLimit));
                 m_Size.Add(Note("Download size needs a build: press Measure exactly.", false));
             }
@@ -340,42 +339,6 @@ namespace AviTools
                 case AvatarStats.Rank.Poor: return new Color(0.95f, 0.55f, 0.25f);
                 default: return new Color(0.95f, 0.35f, 0.3f);
             }
-        }
-
-        // ------------------------------------------------------------------ mesh size estimate
-
-        static long MeshBytes(Transform avatar)
-        {
-            long total = 0;
-            var seen = new HashSet<Mesh>();
-            foreach (var r in avatar.GetComponentsInChildren<Renderer>(true))
-            {
-                Mesh mesh = r is SkinnedMeshRenderer smr ? smr.sharedMesh : r is MeshRenderer ? r.GetComponent<MeshFilter>()?.sharedMesh : null;
-                if (mesh == null || !seen.Add(mesh)) continue;
-                long bytes = 0;
-                for (int s = 0; s < mesh.vertexBufferCount; s++) bytes += (long)mesh.GetVertexBufferStride(s) * mesh.vertexCount;
-                for (int s = 0; s < mesh.subMeshCount; s++) bytes += (long)mesh.GetIndexCount(s) * (mesh.indexFormat == UnityEngine.Rendering.IndexFormat.UInt32 ? 4 : 2);
-                if (mesh.blendShapeCount > 0)
-                {
-                    if (!s_ShapeBytes.TryGetValue(mesh, out long shapes))
-                    {
-                        var dv = new Vector3[mesh.vertexCount];
-                        var dn = new Vector3[mesh.vertexCount];
-                        var dt = new Vector3[mesh.vertexCount];
-                        for (int s = 0; s < mesh.blendShapeCount; s++)
-                            for (int f = 0; f < mesh.GetBlendShapeFrameCount(s); f++)
-                            {
-                                mesh.GetBlendShapeFrameVertices(s, f, dv, dn, dt);
-                                for (int v = 0; v < dv.Length; v++)
-                                    if (dv[v].sqrMagnitude > 0f || dn[v].sqrMagnitude > 0f) shapes += 40;
-                            }
-                        s_ShapeBytes[mesh] = shapes;
-                    }
-                    bytes += shapes;
-                }
-                total += bytes;
-            }
-            return total;
         }
     }
 }

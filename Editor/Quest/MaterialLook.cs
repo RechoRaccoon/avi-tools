@@ -89,8 +89,9 @@ namespace AviTools
             string rt = m.GetTag("RenderType", true, "");
             l.transparent = rt == "Transparent" || m.renderQueue >= 2900;
             l.cutout = !l.transparent && (rt == "TransparentCutout" || m.renderQueue >= 2450);
-            if (Has(m, "_Cull", "_Culling", "_CullMode", "_CullOption"))
-                l.cull = Mathf.RoundToInt(FloatOf(m, 2f, "_Cull", "_Culling", "_CullMode", "_CullOption"));
+            string cullProp = CullProperty(m.shader);
+            if (cullProp != null) l.cull = Mathf.Clamp(Mathf.RoundToInt(m.GetFloat(cullProp)), 0, 2);
+            else if (m.doubleSidedGI) l.cull = (int)CullMode.Off;
             return l;
         }
 
@@ -170,6 +171,25 @@ namespace AviTools
         }
 
         // ------------------------------------------------------------------ property helpers
+
+        /// <summary>The shader's culling property (_Cull, _Culling, _CullMode... but not an outline's own culling).</summary>
+        public static string CullProperty(Shader s)
+        {
+            foreach (var n in new[] { "_Cull", "_Culling", "_CullMode", "_CullOption", "_MainCull" })
+            {
+                int i = s.FindPropertyIndex(n);
+                if (i >= 0 && IsNumber(s.GetPropertyType(i))) return n;
+            }
+            for (int i = 0; i < s.GetPropertyCount(); i++)
+            {
+                string n = s.GetPropertyName(i);
+                string lower = n.ToLowerInvariant();
+                if (lower.Contains("cull") && !lower.Contains("outline") && !lower.Contains("shadow") && IsNumber(s.GetPropertyType(i))) return n;
+            }
+            return null;
+        }
+
+        static bool IsNumber(ShaderPropertyType t) => t == ShaderPropertyType.Float || t == ShaderPropertyType.Range || t == ShaderPropertyType.Int;
 
         public static bool Has(Material m, params string[] names)
         {
