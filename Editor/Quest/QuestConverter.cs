@@ -125,6 +125,7 @@ namespace AviTools
                 if (palette.Count > 0) outlineMat = OutlineMaterial(avatar.name, palette, shader, ramp, matDir, texDir);
             }
             var masks = new Dictionary<Texture, (float[] px, int w, int h)>();
+            var alphas = new Dictionary<Texture, (float[] px, int w, int h)>();
 
             // ---- meshes
             for (int ri = 0; ri < renderers.Count; ri++)
@@ -176,6 +177,18 @@ namespace AviTools
                             }
                             part.mask = mk.px; part.maskW = mk.w; part.maskH = mk.h;
                             part.maskScale = look.outlineMaskScale; part.maskOffset = look.outlineMaskOffset;
+                        }
+                        if ((look.cutout || look.transparent) && look.mainTex != null)
+                        {
+                            if (!alphas.TryGetValue(look.mainTex, out var ak))
+                            {
+                                var px = QuestTextures.ReadMask(look.mainTex, 256, out int aw, out int ah, alpha: true);
+                                ak = (px, aw, ah);
+                                alphas[look.mainTex] = ak;
+                            }
+                            part.alpha = ak.px; part.alphaW = ak.w; part.alphaH = ak.h;
+                            part.alphaScale = look.mainScale; part.alphaOffset = look.mainOffset;
+                            part.alphaCutoff = look.cutout ? MaterialLook.FloatOf(mats[i], 0.5f, "_Cutoff", "_AlphaClip", "_AlphaCutoff") : -1f;
                         }
                         parts.Add(part);
                         rep.outlined++;

@@ -20,6 +20,11 @@ namespace AviTools
             public float[] mask;         // red channel of the width mask, or null
             public int maskW, maskH;
             public Vector2 maskScale = Vector2.one, maskOffset;
+            // Main texture alpha of cutout/transparent materials: no outline where the surface itself is invisible.
+            public float[] alpha;
+            public int alphaW, alphaH;
+            public Vector2 alphaScale = Vector2.one, alphaOffset;
+            public float alphaCutoff = -1f;  // >= 0: cutout threshold; < 0: alpha scales the width
         }
 
         /// <summary>Appends the hull of every part to the mesh data. Returns the hull's triangles (one submesh).</summary>
@@ -41,24 +46,75 @@ namespace AviTools
 
             var map = new Dictionary<long, int>();
             var factor = new Dictionary<int, float>();
+            var source = new Dictionary<int, (int v, Vector3 offset)>();
             for (int p = 0; p < parts.Count; p++)
             {
                 var part = parts[p];
                 var t = part.tris;
                 for (int i = 0; i + 2 < t.Length; i += 3)
                 {
-                    int a = Hull(d, t[i], p, part, map, factor, smooth, scale, rawUV);
-                    int b = Hull(d, t[i + 1], p, part, map, factor, smooth, scale, rawUV);
-                    int c = Hull(d, t[i + 2], p, part, map, factor, smooth, scale, rawUV);
+                    int a = Hull(d, t[i], p, part, map, factor, source, smooth, scale, rawUV);
+                    int b = Hull(d, t[i + 1], p, part, map, factor, source, smooth, scale, rawUV);
+                    int c = Hull(d, t[i + 2], p, part, map, factor, source, smooth, scale, rawUV);
                     if (factor[a] < 0.05f && factor[b] < 0.05f && factor[c] < 0.05f) continue;
                     hullTris.Add(a); hullTris.Add(c); hullTris.Add(b);   // flipped winding: this makes it an outline
                 }
             }
+            ShrinkWithShapes(d, parts, source, baseCount);
             return hullTris;
         }
 
+        /// <summary>
+        /// Blend shapes that shrink geometry away (a common way to hide hair or clothing) would otherwise leave the
+        /// hull at full width around the collapsed point, showing as dark dots. Each hull vertex's shape delta also
+        /// pulls its outline offset in by how much the surface around its source vertex shrinks in that shape.
+        /// </summary>
+        static void ShrinkWithShapes(MeshData d, List<Part> parts, Dictionary<int, (int v, Vector3 offset)> source, int count)
+        {
+            if (d.shapes.Count == 0 || source.Count == 0) return;
+            var edges = new List<(int a, int b)>();
+            var seen = new HashSet<long>();
+            foreach (var part in parts)
+                for (int i = 0; i + 2 < part.tris.Length; i += 3)
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int a = part.tris[i + e], b = part.tris[i + (e + 1) % 3];
+                        if (a > b) (a, b) = (b, a);
+                        if (seen.Add(((long)a << 32) | (uint)b)) edges.Add((a, b));
+                    }
+            var before = new float[count];
+            foreach (var (a, b) in edges)
+            {
+                float l = (d.pos[a] - d.pos[b]).magnitude;
+                before[a] += l; before[b] += l;
+            }
+            var after = new float[count];
+            foreach (var shape in d.shapes)
+                foreach (var fr in shape.frames)
+                {
+                    if (fr.dv == null) continue;
+                    bool any = false;
+                    foreach (var kv in source)
+                        if (fr.dv[kv.Value.v].sqrMagnitude > 1e-14f) { any = true; break; }
+                    if (!any) continue;
+                    System.Array.Clear(after, 0, count);
+                    foreach (var (a, b) in edges)
+                    {
+                        float l = (d.pos[a] + fr.dv[a] - d.pos[b] - fr.dv[b]).magnitude;
+                        after[a] += l; after[b] += l;
+                    }
+                    foreach (var kv in source)
+                    {
+                        int v = kv.Value.v;
+                        if (before[v] < 1e-9f || fr.dv[v].sqrMagnitude < 1e-14f) continue;
+                        float shrink = 1f - Mathf.Clamp01(after[v] / before[v]);
+                        if (shrink > 1e-3f) fr.dv[kv.Key] -= kv.Value.offset * shrink;
+                    }
+                }
+        }
+
         static int Hull(MeshData d, int v, int partIndex, Part part, Dictionary<long, int> map, Dictionary<int, float> factor,
-            Vector3[] smooth, float[] scale, List<Vector4> rawUV)
+            Dictionary<int, (int v, Vector3 offset)> source, Vector3[] smooth, float[] scale, List<Vector4> rawUV)
         {
             long key = ((long)partIndex << 32) | (uint)v;
             if (map.TryGetValue(key, out int h)) return h;
@@ -71,9 +127,16 @@ namespace AviTools
                 int y = Mathf.Clamp((int)((uv.y - Mathf.Floor(uv.y)) * part.maskH), 0, part.maskH - 1);
                 f = part.mask[y * part.maskW + x];
             }
+            if (part.alpha != null)
+            {
+                float a = Sample(part.alpha, part.alphaW, part.alphaH, rawUV[v], part.alphaScale, part.alphaOffset);
+                f *= part.alphaCutoff >= 0f ? (a < part.alphaCutoff ? 0f : 1f) : a;
+            }
             h = d.CopyVertex(v);
             Vector3 n = smooth[v];
-            d.pos[h] = d.pos[v] + n * (part.width * f / Mathf.Max(1e-5f, scale[v]));
+            Vector3 offset = n * (part.width * f / scale[v]);
+            d.pos[h] = d.pos[v] + offset;
+            source[h] = (v, offset);
             if (d.nrm != null) d.nrm[h] = -n;
             d.uv[0][h] = new Vector4(part.paletteUV.x, part.paletteUV.y, 0f, 0f);
             foreach (var s in d.shapes)
@@ -81,6 +144,14 @@ namespace AviTools
             map[key] = h;
             factor[h] = f;
             return h;
+        }
+
+        static float Sample(float[] px, int w, int h, Vector2 uv, Vector2 scale, Vector2 offset)
+        {
+            uv = Vector2.Scale(uv, scale) + offset;
+            int x = Mathf.Clamp((int)((uv.x - Mathf.Floor(uv.x)) * w), 0, w - 1);
+            int y = Mathf.Clamp((int)((uv.y - Mathf.Floor(uv.y)) * h), 0, h - 1);
+            return px[y * w + x];
         }
 
         /// <summary>Normals averaged over every vertex at the same position, so split edges (UV seams, hard edges) don't open gaps in the hull.</summary>
@@ -130,6 +201,7 @@ namespace AviTools
             {
                 var ls = r.transform.lossyScale;
                 float s = (Mathf.Abs(ls.x) + Mathf.Abs(ls.y) + Mathf.Abs(ls.z)) / 3f;
+                if (s < 1e-6f) s = 1f;
                 for (int i = 0; i < count; i++) scale[i] = s;
                 return scale;
             }
@@ -146,6 +218,14 @@ namespace AviTools
                 int b = d.MainBone(i);
                 scale[i] = b >= 0 && b < boneScale.Length ? boneScale[b] : 1f;
             }
+            // Bones scaled (almost) to zero hide what they carry. Compensating the width for that scale would keep
+            // a full-width outline around the collapsed geometry, showing as dots, so tiny bones get the typical
+            // scale instead and their outline collapses with the mesh.
+            var sorted = (float[])scale.Clone();
+            System.Array.Sort(sorted);
+            float typical = sorted.Length > 0 ? sorted[sorted.Length / 2] : 1f;
+            if (typical < 1e-6f) typical = 1f;
+            for (int i = 0; i < count; i++) scale[i] = Mathf.Max(scale[i], typical * 0.25f);
             return scale;
         }
     }

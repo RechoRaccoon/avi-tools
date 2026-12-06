@@ -359,15 +359,15 @@ namespace AviTools
             }
         }
 
-        /// <summary>Red channel of a texture at a small size, for sampling masks per vertex on the CPU.</summary>
-        public static float[] ReadMask(Texture src, int size, out int w, out int h)
+        /// <summary>Red (or alpha) channel of a texture at a small size, for sampling masks per vertex on the CPU.</summary>
+        public static float[] ReadMask(Texture src, int size, out int w, out int h, bool alpha = false)
         {
             w = h = size;
             var t = Render(src, size, size, 0, true);
             var px = t.GetPixels32();
             UnityEngine.Object.DestroyImmediate(t);
             var r = new float[px.Length];
-            for (int i = 0; i < px.Length; i++) r[i] = px[i].r / 255f;
+            for (int i = 0; i < px.Length; i++) r[i] = (alpha ? px[i].a : px[i].r) / 255f;
             return r;
         }
 
