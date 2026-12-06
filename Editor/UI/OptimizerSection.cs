@@ -179,18 +179,17 @@ namespace AviTools
             // ---- stats
             m_Overall.text = AvatarStats.RankName(stats.overall);
             m_Overall.style.color = RankColor(stats.overall);
-            foreach (var r in stats.rows) m_Stats.Add(StatRow(r));
+            foreach (var r in stats.rows)
+                if (!r.label.StartsWith("PhysBone")) m_Stats.Add(StatRow(r));
 
             // ---- physbones
             m_BonesHeader.text = $"PhysBones ({stats.pbComponents})";
-            if (stats.physBones.Count == 0) m_Bones.Add(Note("No PhysBones on this avatar.", false));
-            if (mobile && stats.physBones.Count > 0)
-            {
-                bool over = stats.pbComponents > 8 || stats.pbTransforms > 64 || stats.pbColliders > 16 || stats.pbChecks > 64;
-                m_Bones.Add(Note(over
-                    ? "Over Quest's hard limits (8 components, 64 transforms, 16 colliders, 64 collision checks): Quest removes every PhysBone on this avatar. Remove some below."
-                    : "Within Quest's hard limits. Fewer still improves the rank.", over));
-            }
+            // Counts against Quest's limits (over these, Quest removes every PhysBone on the avatar).
+            m_Bones.Add(LimitRow("Components", stats.pbComponents, 8));
+            m_Bones.Add(LimitRow("Transforms", stats.pbTransforms, 64));
+            m_Bones.Add(LimitRow("Colliders", stats.pbColliders, 16));
+            m_Bones.Add(LimitRow("Collision checks", stats.pbChecks, 64));
+            if (stats.physBones.Count > 0) m_Bones.Add(UIUtil.Separator());
             foreach (var pb in stats.physBones) m_Bones.Add(BoneRow(pb, avatar));
         }
 
@@ -215,6 +214,19 @@ namespace AviTools
             row.Add(l);
             var v = new Label(UploadSize.Mb(bytes) + " / " + (limit / (1024 * 1024)) + " MB");
             v.style.color = bytes > limit ? RankColor(AvatarStats.Rank.VeryPoor) : bytes > limit * 0.85 ? RankColor(AvatarStats.Rank.Poor) : RankColor(AvatarStats.Rank.Excellent);
+            row.Add(v);
+            return row;
+        }
+
+        static VisualElement LimitRow(string label, int count, int questLimit)
+        {
+            var row = UIUtil.Row(1);
+            var l = new Label(label);
+            l.style.flexGrow = 1;
+            row.Add(l);
+            var v = new Label(count.ToString("N0") + " / " + questLimit.ToString("N0"));
+            v.style.color = RankColor(count > questLimit ? AvatarStats.Rank.VeryPoor : count > questLimit * 0.75f ? AvatarStats.Rank.Poor : AvatarStats.Rank.Excellent);
+            v.tooltip = "Quest limit: " + questLimit;
             row.Add(v);
             return row;
         }

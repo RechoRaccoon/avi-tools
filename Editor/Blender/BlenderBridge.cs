@@ -87,40 +87,186 @@ namespace AviTools
         [MenuItem("Tools/Avi Tools/Set Blender Location…", false, 201)]
         static void PickBlender() => AskForBlender();
 
+        /// <summary>
+        /// Finds Blender without asking: the default install folders first (every drive's Program Files\Blender
+        /// Foundation, newest version wins), then the .blend file association and Blender's registry keys, Steam
+        /// libraries, the Microsoft Store, and PATH. Only when none of those has it is the user asked once.
+        /// </summary>
         static string FindBlender()
         {
             string saved = EditorPrefs.GetString(k_PathPref, "");
             if (!string.IsNullOrEmpty(saved) && File.Exists(saved)) return saved;
 
-            var candidates = new List<string>();
-            foreach (var root in new[]
+            string found = FindInstalled();
+            if (found != null) { EditorPrefs.SetString(k_PathPref, found); return found; }
+            return AskForBlender();
+        }
+
+        static string FindInstalled()
+        {
+            // 1. Default install locations, on every drive.
+            var defaults = new List<string>();
+            var programFolders = new List<string>
             {
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetEnvironmentVariable("ProgramW6432"),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-            })
+            };
+            try
             {
-                if (string.IsNullOrEmpty(root)) continue;
-                string foundation = Path.Combine(root, "Blender Foundation");
-                if (Directory.Exists(foundation))
-                    foreach (var d in Directory.GetDirectories(foundation))
-                        candidates.Add(Path.Combine(d, "blender.exe"));
-                candidates.Add(Path.Combine(root, "Steam", "steamapps", "common", "Blender", "blender.exe"));
+                foreach (var drive in DriveInfo.GetDrives())
+                    if (drive.DriveType == DriveType.Fixed && drive.IsReady)
+                    {
+                        programFolders.Add(Path.Combine(drive.RootDirectory.FullName, "Program Files"));
+                        programFolders.Add(Path.Combine(drive.RootDirectory.FullName, "Program Files (x86)"));
+                    }
             }
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (!string.IsNullOrEmpty(local))
+            catch (Exception) { }
+            foreach (var pf in programFolders)
             {
-                string store = Path.Combine(local, "Microsoft", "WindowsApps", "blender.exe");
-                candidates.Add(store);
+                if (string.IsNullOrEmpty(pf)) continue;
+                string foundation = Path.Combine(pf, "Blender Foundation");
+                if (!Directory.Exists(foundation)) continue;
+                try
+                {
+                    foreach (var d in Directory.GetDirectories(foundation)) defaults.Add(Path.Combine(d, "blender.exe"));
+                }
+                catch (Exception) { }
             }
-            candidates.Add("/Applications/Blender.app/Contents/MacOS/Blender");
-            candidates.Add("/usr/bin/blender");
-            candidates.Add("/snap/bin/blender");
+            string best = Newest(defaults);
+            if (best != null) return best;
 
+            // 2. Whatever Windows opens .blend files with, and Blender's own registry keys.
+            var more = new List<string>();
+            if (Application.platform == RuntimePlatform.WindowsEditor)
+            {
+                more.Add(FromCommand(RegValue(@"HKEY_CLASSES_ROOT\blendfile\shell\open\command", "")));
+                more.Add(FromCommand(RegValue(@"HKEY_CLASSES_ROOT\Applications\blender-launcher.exe\shell\open\command", "")));
+                more.Add(FromCommand(RegValue(@"HKEY_CLASSES_ROOT\Applications\blender.exe\shell\open\command", "")));
+                more.Add(RegValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\blender.exe", ""));
+                foreach (var key in new[] { @"HKEY_LOCAL_MACHINE\SOFTWARE\BlenderFoundation", @"HKEY_CURRENT_USER\SOFTWARE\BlenderFoundation", @"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\BlenderFoundation" })
+                {
+                    string dir = RegValue(key, "Install_Dir");
+                    if (!string.IsNullOrEmpty(dir)) more.Add(Path.Combine(dir, "blender.exe"));
+                }
+            }
+            best = Newest(Fix(more));
+            if (best != null) return best;
+
+            // 3. Steam (every library), the Microsoft Store, PATH, and Mac / Linux.
+            var rest = new List<string>();
+            foreach (var lib in SteamLibraries()) rest.Add(Path.Combine(lib, "steamapps", "common", "Blender", "blender.exe"));
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrEmpty(local)) rest.Add(Path.Combine(local, "Microsoft", "WindowsApps", "blender.exe"));
+            foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                try
+                {
+                    rest.Add(Path.Combine(dir.Trim().Trim('"'), "blender.exe"));
+                    rest.Add(Path.Combine(dir.Trim().Trim('"'), "blender"));
+                }
+                catch (Exception) { }
+            }
+            rest.Add("/Applications/Blender.app/Contents/MacOS/Blender");
+            rest.Add("/usr/bin/blender");
+            rest.Add("/snap/bin/blender");
+            foreach (var c in rest)
+                if (Exists(c)) return c;
+            return null;
+        }
+
+        static bool Exists(string path)
+        {
+            try { return !string.IsNullOrEmpty(path) && File.Exists(path); }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>The existing candidate with the highest version number in its folder name (Blender 4.10 beats 4.2).</summary>
+        static string Newest(List<string> candidates)
+        {
             string best = null;
+            Version bestVersion = null;
             foreach (var c in candidates)
-                if (File.Exists(c) && (best == null || string.Compare(c, best, StringComparison.OrdinalIgnoreCase) > 0)) best = c;  // newest version folder sorts last
-            if (best != null) { EditorPrefs.SetString(k_PathPref, best); return best; }
-            return AskForBlender();
+            {
+                if (!Exists(c)) continue;
+                var v = VersionOf(Path.GetFileName(Path.GetDirectoryName(c)));
+                if (best == null || (v != null && (bestVersion == null || v > bestVersion))) { best = c; bestVersion = v; }
+            }
+            return best;
+        }
+
+        static Version VersionOf(string folder)
+        {
+            if (string.IsNullOrEmpty(folder)) return null;
+            var m = System.Text.RegularExpressions.Regex.Match(folder, @"(\d+)\.(\d+)(?:\.(\d+))?");
+            if (!m.Success) return null;
+            return new Version(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0);
+        }
+
+        static List<string> Fix(List<string> paths)
+        {
+            var list = new List<string>();
+            foreach (var p in paths)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                string q = p.Trim().Trim('"');
+                // blender-launcher.exe sits next to blender.exe; start blender.exe itself so the script runs.
+                if (q.EndsWith("blender-launcher.exe", StringComparison.OrdinalIgnoreCase)) q = Path.Combine(Path.GetDirectoryName(q) ?? "", "blender.exe");
+                list.Add(q);
+            }
+            return list;
+        }
+
+        static string RegValue(string key, string name)
+        {
+            // Looked up by reflection so this compiles whatever .NET profile the project uses; on Mac / Linux it just finds nothing.
+            try
+            {
+                var reg = Type.GetType("Microsoft.Win32.Registry, mscorlib") ?? Type.GetType("Microsoft.Win32.Registry, Microsoft.Win32.Registry");
+                var get = reg?.GetMethod("GetValue", new[] { typeof(string), typeof(string), typeof(object) });
+                return get?.Invoke(null, new object[] { key, name, null }) as string;
+            }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>The program path at the start of a shell command like "C:\...\blender.exe" "%1".</summary>
+        static string FromCommand(string command)
+        {
+            if (string.IsNullOrEmpty(command)) return null;
+            command = command.Trim();
+            if (command.StartsWith("\""))
+            {
+                int end = command.IndexOf('"', 1);
+                return end > 1 ? command.Substring(1, end - 1) : null;
+            }
+            int exe = command.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            return exe > 0 ? command.Substring(0, exe + 4) : command;
+        }
+
+        /// <summary>Steam's install folder and every extra library listed in libraryfolders.vdf.</summary>
+        static List<string> SteamLibraries()
+        {
+            var libs = new List<string>();
+            string steam = RegValue(@"HKEY_CURRENT_USER\SOFTWARE\Valve\Steam", "SteamPath")
+                           ?? RegValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath");
+            if (string.IsNullOrEmpty(steam))
+            {
+                string x86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+                if (!string.IsNullOrEmpty(x86)) steam = Path.Combine(x86, "Steam");
+            }
+            if (string.IsNullOrEmpty(steam)) return libs;
+            steam = steam.Replace('/', Path.DirectorySeparatorChar);
+            libs.Add(steam);
+            try
+            {
+                string vdf = Path.Combine(steam, "steamapps", "libraryfolders.vdf");
+                if (File.Exists(vdf))
+                    foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+                        libs.Add(m.Groups[1].Value.Replace(@"\\", @"\"));
+            }
+            catch (Exception) { }
+            return libs;
         }
 
         static string AskForBlender()
