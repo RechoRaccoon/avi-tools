@@ -318,17 +318,30 @@ namespace AviTools
             for (int i = 0; i < boneList.Count; i++)
             {
                 var t = boneList[i];
+                // Chains (one child bone) point at the child, like Blender's own rigs. Bones that branch or end
+                // (hips, chest, head, tips) get a short bone along their parent's direction, so no long line
+                // crosses the model.
                 Vector3 head = t.position, tail;
-                Transform child = null;
+                Transform only = null;
+                int kids = 0;
+                float nearest = float.MaxValue;
                 for (int c = 0; c < t.childCount; c++)
-                    if (boneIndex.ContainsKey(t.GetChild(c))) { child = t.GetChild(c); break; }
-                if (child != null && (child.position - head).sqrMagnitude > 1e-8f) tail = child.position;
+                {
+                    var ch = t.GetChild(c);
+                    if (!boneIndex.ContainsKey(ch)) continue;
+                    kids++;
+                    only = ch;
+                    float d = (ch.position - head).magnitude;
+                    if (d > 1e-4f) nearest = Mathf.Min(nearest, d);
+                }
+                bool hasParent = t.parent != null && boneIndex.ContainsKey(t.parent);
+                if (kids == 1 && (only.position - head).sqrMagnitude > 1e-8f) tail = only.position;
                 else
                 {
-                    Vector3 dirV = t.parent != null && boneIndex.ContainsKey(t.parent) ? head - t.parent.position : Vector3.up;
+                    Vector3 dirV = hasParent ? head - t.parent.position : Vector3.up;
                     if (dirV.sqrMagnitude < 1e-8f) dirV = Vector3.up;
-                    float len = t.parent != null && boneIndex.ContainsKey(t.parent) ? Mathf.Clamp(dirV.magnitude * 0.5f, 0.01f, 0.1f) : 0.1f;
-                    tail = head + dirV.normalized * len;
+                    float len = nearest < float.MaxValue ? nearest * 0.5f : hasParent ? dirV.magnitude * 0.5f : 0.1f;
+                    tail = head + dirV.normalized * Mathf.Clamp(len, 0.01f, 0.08f);
                 }
                 man.bones.Add(new BoneJ
                 {
@@ -441,7 +454,9 @@ namespace AviTools
             {
                 if (mesh.GetTopology(s) != MeshTopology.Triangles) continue;
                 var idx = mesh.GetTriangles(s);
-                tris.AddRange(idx);
+                // Unity's front faces wind clockwise in a left-handed space; mirrored into Blender's right-handed
+                // space they must be reversed to stay front faces.
+                for (int t = 0; t + 2 < idx.Length; t += 3) { tris.Add(idx[t]); tris.Add(idx[t + 2]); tris.Add(idx[t + 1]); }
                 for (int t = 0; t < idx.Length / 3; t++) triMat.Add(s);
             }
             mj.vertices = n;
@@ -593,8 +608,8 @@ if man['bones']:
     arm = bpy.data.armatures.new(man['name'] + ' Armature')
     arm_obj = bpy.data.objects.new('Armature', arm)
     root.objects.link(arm_obj)
-    arm.display_type = 'STICK'
-    arm_obj.show_in_front = True
+    arm.display_type = 'OCTAHEDRAL'
+    arm_obj.show_in_front = False
     vl.objects.active = arm_obj
     arm_obj.select_set(True, view_layer=vl)
     with override(active_object=arm_obj, object=arm_obj, selected_objects=[arm_obj]):
