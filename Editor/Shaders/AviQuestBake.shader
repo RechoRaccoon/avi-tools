@@ -55,7 +55,12 @@ Shader "Hidden/AviTools/QuestBake"
             float4 frag(v2f i) : SV_Target
             {
                 float2 t = T(i);
-                float3 n = UnpackScaleNormal(tex2D(_MainTex, t * _ST.xy + _ST.zw), _Scale);
+                float4 p = tex2D(_MainTex, t * _ST.xy + _ST.zw);
+                // Works for RGB, DXT5nm (AG) and BC5 (RG) packing: x is r*a, y is g.
+                p.x *= p.w;
+                float3 n;
+                n.xy = (p.xy * 2 - 1) * _Scale;
+                n.z = sqrt(1 - saturate(dot(n.xy, n.xy)));
                 n = normalize(n);
                 return float4(n * 0.5 + 0.5, 1);
             }
