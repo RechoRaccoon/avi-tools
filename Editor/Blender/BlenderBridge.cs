@@ -431,9 +431,9 @@ namespace AviTools
                 if (target != null) tail = target.position;
                 else
                 {
-                    Vector3 dir = parentDir.sqrMagnitude > 1e-10f ? parentDir.normalized : Vector3.up;
+                    Vector3 ext = parentDir.sqrMagnitude > 1e-10f ? parentDir.normalized : Vector3.up;
                     float len = parentLen > 1e-5f ? parentLen * 0.5f : 0.05f;
-                    tail = head + dir * Mathf.Clamp(len, 0.005f, 0.15f);
+                    tail = head + ext * Mathf.Clamp(len, 0.005f, 0.15f);
                 }
                 tails[i] = tail;
                 man.bones.Add(new BoneJ
