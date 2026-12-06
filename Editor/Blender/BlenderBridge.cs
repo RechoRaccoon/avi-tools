@@ -347,19 +347,31 @@ namespace AviTools
                 if ((r is SkinnedMeshRenderer s && s.sharedMesh != null) || (r is MeshRenderer && r.GetComponent<MeshFilter>()?.sharedMesh != null))
                     renderers.Add(r);
 
-            // Armature: every bone any skinned mesh uses, plus the bones' parents up to the avatar, so the hierarchy is whole.
+            // Armature: every bone a skinned mesh actually weights, plus their parents so the hierarchy is whole. The
+            // unweighted container right under the avatar (Unity's "Armature" object) becomes the armature itself
+            // in Blender, not a bone, as Blender's own FBX import does; otherwise it shows as a long bone from the
+            // floor to the hips.
+            var weighted = new HashSet<Transform>();
+            foreach (var r in renderers)
+            {
+                if (!(r is SkinnedMeshRenderer smr) || smr.sharedMesh == null) continue;
+                var bones = smr.bones;
+                var all = smr.sharedMesh.GetAllBoneWeights();
+                for (int i = 0; i < all.Length; i++)
+                    if (all[i].weight > 0f && all[i].boneIndex >= 0 && all[i].boneIndex < bones.Length && bones[all[i].boneIndex] != null)
+                        weighted.Add(bones[all[i].boneIndex]);
+            }
             var boneIndex = new Dictionary<Transform, int>();
             var boneList = new List<Transform>();
+            bool IsContainer(Transform t) => t.parent == avatar.transform && !weighted.Contains(t);
             void AddBone(Transform t)
             {
-                if (t == null || boneIndex.ContainsKey(t) || t == avatar.transform) return;
+                if (t == null || boneIndex.ContainsKey(t) || t == avatar.transform || IsContainer(t)) return;
                 if (t.parent != null && t.parent != avatar.transform && t.IsChildOf(avatar.transform)) AddBone(t.parent);
                 boneIndex[t] = boneList.Count;
                 boneList.Add(t);
             }
-            foreach (var r in renderers)
-                if (r is SkinnedMeshRenderer smr)
-                    foreach (var b in smr.bones) if (b != null && b.IsChildOf(avatar.transform)) AddBone(b);
+            foreach (var b in weighted) if (b.IsChildOf(avatar.transform)) AddBone(b);
             var usedNames = new HashSet<string>();
             var boneNames = new string[boneList.Count];
             for (int i = 0; i < boneList.Count; i++)
@@ -661,7 +673,7 @@ if man['bones']:
     arm = bpy.data.armatures.new(man['name'] + ' Armature')
     arm_obj = bpy.data.objects.new('Armature', arm)
     root.objects.link(arm_obj)
-    arm.display_type = 'OCTAHEDRAL'
+    arm.display_type = 'STICK'
     arm_obj.show_in_front = False
     vl.objects.active = arm_obj
     arm_obj.select_set(True, view_layer=vl)
