@@ -70,6 +70,10 @@ namespace AviTools
             {
                 m_Root.Add(new PoseSection());
             }
+            else if (tool == typeof(AviOptimizerTool))
+            {
+                m_Root.Add(new OptimizerSection());
+            }
         }
     }
 }

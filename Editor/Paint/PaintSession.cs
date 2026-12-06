@@ -152,15 +152,16 @@ namespace AviTools
         }
 
         /// <summary>
-        /// Materials built into a model, a package or Unity itself (props parented to the avatar often use these) can't
-        /// be changed: the avatar gets its own copy of the material instead, and the paint is saved into that.
+        /// A material built into the model file is extracted next to the model, and the model is set to use it, the
+        /// same as the model's Extract Materials button: the model keeps one set of materials (its own) and the paint
+        /// goes into them. Only materials that can't be extracted (inside a package or built into Unity) get a copy.
         /// </summary>
         static void MakeEditable(PaintDoc doc, string avatarName)
         {
             var original = doc.Material;
-            var copy = ProjectIO.CopyMaterial(original, avatarName);
-            if (copy == null) return;
             Unbind();
+            var copy = ProjectIO.ExtractFromModel(original) ?? ProjectIO.CopyMaterial(original, avatarName);
+            if (copy == null) { Rebind(); return; }
             if (AvatarSession.Avatar != null)
                 foreach (var r in AvatarSession.Avatar.GetComponentsInChildren<Renderer>(true))
                 {

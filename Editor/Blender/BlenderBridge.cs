@@ -1,0 +1,656 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+using Debug = UnityEngine.Debug;
+
+namespace AviTools
+{
+    /// <summary>
+    /// Open in Blender: writes the avatar (meshes as they stand in the scene, armature, bone weights, blend shapes with
+    /// their current values, materials and textures) to a temporary folder, then starts Blender with a script that
+    /// builds it in a new scene with Principled BSDF materials. Objects hidden in Unity are hidden in Blender too.
+    /// Nothing in the Unity project or scene is changed.
+    /// </summary>
+    static class BlenderBridge
+    {
+        const string k_PathPref = "AviTools.BlenderPath";
+
+        static readonly HashSet<string> s_BlenderReadable = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tif", ".tiff", ".exr", ".hdr",
+        };
+
+        // ------------------------------------------------------------------ manifest (read by the Python script)
+
+        [Serializable] class Manifest
+        {
+            public string name;
+            public List<BoneJ> bones = new List<BoneJ>();
+            public List<MatJ> materials = new List<MatJ>();
+            public List<MeshJ> meshes = new List<MeshJ>();
+        }
+
+        [Serializable] class BoneJ { public string name; public int parent = -1; public float[] head, tail; }
+
+        [Serializable] class MatJ
+        {
+            public string name;
+            public string baseTex, normalTex, emissionTex;
+            public float[] color, emission;
+            public float normalStrength = 1f;
+            public bool cutout, transparent, backfaceCulling = true;
+        }
+
+        [Serializable] class ShapeJ { public string name; public float value; public int count; public long offset; }
+
+        [Serializable] class MeshJ
+        {
+            public string name, file, parentBone;
+            public bool hidden, skinned;
+            public int vertices, triangles;
+            public bool hasNormals, hasUV;
+            public int[] materials;
+            public List<ShapeJ> shapes = new List<ShapeJ>();
+        }
+
+        // ------------------------------------------------------------------ entry
+
+        public static void Open(GameObject avatar)
+        {
+            if (avatar == null) return;
+            string blender = FindBlender();
+            if (blender == null) return;
+
+            string dir = Path.Combine(Path.GetTempPath(), "AviTools Blender", ProjectIO.Safe(avatar.name.Replace('/', ' ')) + " " + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            try
+            {
+                Directory.CreateDirectory(dir);
+                Export(avatar, dir);
+                string script = Path.Combine(dir, "import_avatar.py");
+                File.WriteAllText(script, k_Script, new UTF8Encoding(false));
+                EditorUtility.DisplayProgressBar("Open in Blender", "Starting Blender", 1f);
+                var psi = new ProcessStartInfo(blender, "--python \"" + script + "\"") { UseShellExecute = false, WorkingDirectory = dir };
+                Process.Start(psi);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                EditorUtility.DisplayDialog("Open in Blender", "Couldn't open the avatar in Blender:\n\n" + e.Message, "OK");
+            }
+            finally { EditorUtility.ClearProgressBar(); }
+        }
+
+        [MenuItem("Tools/Avi Tools/Set Blender Location…", false, 201)]
+        static void PickBlender() => AskForBlender();
+
+        static string FindBlender()
+        {
+            string saved = EditorPrefs.GetString(k_PathPref, "");
+            if (!string.IsNullOrEmpty(saved) && File.Exists(saved)) return saved;
+
+            var candidates = new List<string>();
+            foreach (var root in new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            })
+            {
+                if (string.IsNullOrEmpty(root)) continue;
+                string foundation = Path.Combine(root, "Blender Foundation");
+                if (Directory.Exists(foundation))
+                    foreach (var d in Directory.GetDirectories(foundation))
+                        candidates.Add(Path.Combine(d, "blender.exe"));
+                candidates.Add(Path.Combine(root, "Steam", "steamapps", "common", "Blender", "blender.exe"));
+            }
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrEmpty(local))
+            {
+                string store = Path.Combine(local, "Microsoft", "WindowsApps", "blender.exe");
+                candidates.Add(store);
+            }
+            candidates.Add("/Applications/Blender.app/Contents/MacOS/Blender");
+            candidates.Add("/usr/bin/blender");
+            candidates.Add("/snap/bin/blender");
+
+            string best = null;
+            foreach (var c in candidates)
+                if (File.Exists(c) && (best == null || string.Compare(c, best, StringComparison.OrdinalIgnoreCase) > 0)) best = c;  // newest version folder sorts last
+            if (best != null) { EditorPrefs.SetString(k_PathPref, best); return best; }
+            return AskForBlender();
+        }
+
+        static string AskForBlender()
+        {
+            EditorUtility.DisplayDialog("Open in Blender", "Show Avi Tools where Blender is installed (blender.exe). It's remembered for next time.", "Choose…");
+            string ext = Application.platform == RuntimePlatform.WindowsEditor ? "exe" : "";
+            string path = EditorUtility.OpenFilePanel("Find blender.exe", Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), ext);
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            EditorPrefs.SetString(k_PathPref, path);
+            return path;
+        }
+
+        // ------------------------------------------------------------------ export
+
+        /// <summary>Unity (left-handed, Y up, faces +Z) to Blender (right-handed, Z up, faces -Y).</summary>
+        static Vector3 B(Vector3 u) => new Vector3(-u.x, -u.z, u.y);
+
+        static float[] F(Vector3 v) => new[] { v.x, v.y, v.z };
+
+        static void Export(GameObject avatar, string dir)
+        {
+            var man = new Manifest { name = avatar.name.Replace('/', ' ') };
+            var renderers = new List<Renderer>();
+            foreach (var r in avatar.GetComponentsInChildren<Renderer>(true))
+                if ((r is SkinnedMeshRenderer s && s.sharedMesh != null) || (r is MeshRenderer && r.GetComponent<MeshFilter>()?.sharedMesh != null))
+                    renderers.Add(r);
+
+            // Armature: every bone any skinned mesh uses, plus the bones' parents up to the avatar, so the hierarchy is whole.
+            var boneIndex = new Dictionary<Transform, int>();
+            var boneList = new List<Transform>();
+            void AddBone(Transform t)
+            {
+                if (t == null || boneIndex.ContainsKey(t) || t == avatar.transform) return;
+                if (t.parent != null && t.parent != avatar.transform && t.IsChildOf(avatar.transform)) AddBone(t.parent);
+                boneIndex[t] = boneList.Count;
+                boneList.Add(t);
+            }
+            foreach (var r in renderers)
+                if (r is SkinnedMeshRenderer smr)
+                    foreach (var b in smr.bones) if (b != null && b.IsChildOf(avatar.transform)) AddBone(b);
+            var usedNames = new HashSet<string>();
+            var boneNames = new string[boneList.Count];
+            for (int i = 0; i < boneList.Count; i++)
+            {
+                string n = boneList[i].name;
+                for (int k = 2; !usedNames.Add(n); k++) n = boneList[i].name + "." + k.ToString("000");
+                boneNames[i] = n;
+            }
+            for (int i = 0; i < boneList.Count; i++)
+            {
+                var t = boneList[i];
+                Vector3 head = t.position, tail;
+                Transform child = null;
+                for (int c = 0; c < t.childCount; c++)
+                    if (boneIndex.ContainsKey(t.GetChild(c))) { child = t.GetChild(c); break; }
+                if (child != null && (child.position - head).sqrMagnitude > 1e-8f) tail = child.position;
+                else
+                {
+                    Vector3 dirV = t.parent != null && boneIndex.ContainsKey(t.parent) ? head - t.parent.position : Vector3.up;
+                    if (dirV.sqrMagnitude < 1e-8f) dirV = Vector3.up;
+                    float len = t.parent != null && boneIndex.ContainsKey(t.parent) ? Mathf.Clamp(dirV.magnitude * 0.5f, 0.01f, 0.1f) : 0.1f;
+                    tail = head + dirV.normalized * len;
+                }
+                man.bones.Add(new BoneJ
+                {
+                    name = boneNames[i],
+                    parent = t.parent != null && boneIndex.TryGetValue(t.parent, out int p) ? p : -1,
+                    head = F(B(head)),
+                    tail = F(B(tail)),
+                });
+            }
+
+            var texFiles = new Dictionary<(Texture, bool), string>();
+            var matIndex = new Dictionary<Material, int>();
+
+            for (int ri = 0; ri < renderers.Count; ri++)
+            {
+                var r = renderers[ri];
+                EditorUtility.DisplayProgressBar("Open in Blender", "Exporting " + r.name, ri / (float)renderers.Count);
+                var mats = r.sharedMaterials;
+                var mesh = r is SkinnedMeshRenderer sm ? sm.sharedMesh : r.GetComponent<MeshFilter>().sharedMesh;
+                var mj = new MeshJ
+                {
+                    name = r.name,
+                    hidden = !r.gameObject.activeInHierarchy || !r.enabled,
+                    file = "mesh" + ri + ".bin",
+                };
+                mj.materials = new int[mesh.subMeshCount];
+                for (int s = 0; s < mesh.subMeshCount; s++)
+                {
+                    var m = s < mats.Length ? mats[s] : null;
+                    if (m == null) { mj.materials[s] = -1; continue; }
+                    if (!matIndex.TryGetValue(m, out int mi))
+                    {
+                        mi = man.materials.Count;
+                        matIndex[m] = mi;
+                        man.materials.Add(MaterialOf(m, dir, texFiles));
+                    }
+                    mj.materials[s] = mi;
+                }
+                if (!(r is SkinnedMeshRenderer))
+                    for (var p = r.transform; p != null; p = p.parent)
+                        if (boneIndex.TryGetValue(p, out int bi)) { mj.parentBone = boneNames[bi]; break; }
+
+                WriteMesh(r, mesh, Path.Combine(dir, mj.file), mj, boneIndex);
+                man.meshes.Add(mj);
+            }
+            File.WriteAllText(Path.Combine(dir, "avatar.json"), JsonUtility.ToJson(man), new UTF8Encoding(false));
+        }
+
+        /// <summary>
+        /// One mesh in Blender space as it stands in the scene: positions, normals, UVs, triangles with their material
+        /// slot, the four strongest bone weights per vertex, then each blend shape as (count, indices, deltas).
+        /// </summary>
+        static void WriteMesh(Renderer r, Mesh mesh, string path, MeshJ mj, Dictionary<Transform, int> boneIndex)
+        {
+            int n = mesh.vertexCount;
+            var verts = mesh.vertices;
+            var normals = mesh.normals;
+            var uvs = new List<Vector2>();
+            mesh.GetUVs(0, uvs);
+
+            // Per-vertex skinning matrix (or the object's own matrix), so the mesh lands exactly where it shows.
+            var smr = r as SkinnedMeshRenderer;
+            var skin = new Matrix4x4[n];
+            var boneOf = new int[n * 4];
+            var weightOf = new float[n * 4];
+            for (int i = 0; i < boneOf.Length; i++) boneOf[i] = -1;
+            bool skinned = false;
+            if (smr != null && smr.bones.Length > 0 && mesh.bindposes.Length > 0)
+            {
+                var bones = smr.bones;
+                var bind = mesh.bindposes;
+                var bm = new Matrix4x4[bones.Length];
+                for (int b = 0; b < bones.Length; b++)
+                    bm[b] = bones[b] != null && b < bind.Length ? bones[b].localToWorldMatrix * bind[b] : smr.transform.localToWorldMatrix;
+                var per = mesh.GetBonesPerVertex();
+                var all = mesh.GetAllBoneWeights();
+                int w = 0;
+                for (int v = 0; v < n; v++)
+                {
+                    int count = v < per.Length ? per[v] : 0;
+                    var m = new Matrix4x4();
+                    float total = 0f;
+                    for (int k = 0; k < count; k++)
+                    {
+                        var bw = all[w + k];
+                        if (bw.boneIndex < 0 || bw.boneIndex >= bm.Length) continue;
+                        Add(ref m, bm[bw.boneIndex], bw.weight);
+                        total += bw.weight;
+                        if (k < 4 && bones[bw.boneIndex] != null && boneIndex.TryGetValue(bones[bw.boneIndex], out int gi))
+                        {
+                            boneOf[v * 4 + k] = gi;
+                            weightOf[v * 4 + k] = bw.weight;
+                        }
+                    }
+                    w += count;
+                    skin[v] = total > 1e-5f ? m : smr.transform.localToWorldMatrix;
+                }
+                skinned = true;
+            }
+            else
+            {
+                var m = r.transform.localToWorldMatrix;
+                for (int v = 0; v < n; v++) skin[v] = m;
+            }
+            mj.skinned = skinned;
+
+            var tris = new List<int>();
+            var triMat = new List<int>();
+            for (int s = 0; s < mesh.subMeshCount; s++)
+            {
+                if (mesh.GetTopology(s) != MeshTopology.Triangles) continue;
+                var idx = mesh.GetTriangles(s);
+                tris.AddRange(idx);
+                for (int t = 0; t < idx.Length / 3; t++) triMat.Add(s);
+            }
+            mj.vertices = n;
+            mj.triangles = triMat.Count;
+            mj.hasNormals = normals != null && normals.Length == n;
+            mj.hasUV = uvs.Count == n;
+
+            using (var bw = new BinaryWriter(File.Create(path)))
+            {
+                for (int v = 0; v < n; v++) WriteV(bw, B(skin[v].MultiplyPoint3x4(verts[v])));
+                if (mj.hasNormals)
+                    for (int v = 0; v < n; v++) WriteV(bw, B(skin[v].MultiplyVector(normals[v]).normalized));
+                if (mj.hasUV)
+                    foreach (var uv in uvs) { bw.Write(uv.x); bw.Write(uv.y); }
+                foreach (var i in tris) bw.Write(i);
+                foreach (var m in triMat) bw.Write(m);
+                if (skinned)
+                {
+                    foreach (var b in boneOf) bw.Write(b);
+                    foreach (var w in weightOf) bw.Write(w);
+                }
+
+                if (mesh.blendShapeCount > 0)
+                {
+                    var dv = new Vector3[n];
+                    var dn = new Vector3[n];
+                    var dt = new Vector3[n];
+                    var idx = new List<int>();
+                    var del = new List<Vector3>();
+                    for (int s = 0; s < mesh.blendShapeCount; s++)
+                    {
+                        int last = mesh.GetBlendShapeFrameCount(s) - 1;
+                        if (last < 0) continue;
+                        mesh.GetBlendShapeFrameVertices(s, last, dv, dn, dt);
+                        float frameWeight = mesh.GetBlendShapeFrameWeight(s, last);
+                        idx.Clear();
+                        del.Clear();
+                        for (int v = 0; v < n; v++)
+                        {
+                            if (dv[v].sqrMagnitude <= 1e-14f) continue;
+                            idx.Add(v);
+                            del.Add(B(skin[v].MultiplyVector(dv[v])));
+                        }
+                        float current = smr != null ? smr.GetBlendShapeWeight(s) : 0f;
+                        mj.shapes.Add(new ShapeJ
+                        {
+                            name = mesh.GetBlendShapeName(s),
+                            value = Mathf.Clamp01(current / Mathf.Max(1e-3f, frameWeight)),
+                            count = idx.Count,
+                            offset = bw.BaseStream.Position,
+                        });
+                        foreach (var i in idx) bw.Write(i);
+                        foreach (var d in del) WriteV(bw, d);
+                    }
+                }
+            }
+        }
+
+        static void Add(ref Matrix4x4 m, Matrix4x4 a, float w)
+        {
+            for (int i = 0; i < 16; i++) m[i] += a[i] * w;
+        }
+
+        static void WriteV(BinaryWriter bw, Vector3 v)
+        {
+            bw.Write(v.x); bw.Write(v.y); bw.Write(v.z);
+        }
+
+        static MatJ MaterialOf(Material m, string dir, Dictionary<(Texture, bool), string> texFiles)
+        {
+            var look = MaterialLook.Read(m);
+            var c = look.color;
+            var e = look.emission ? look.emissionColor : Color.black;
+            return new MatJ
+            {
+                name = m.name,
+                baseTex = TextureFile(look.mainTex, false, dir, texFiles),
+                normalTex = TextureFile(look.normalTex, true, dir, texFiles),
+                emissionTex = look.emission ? TextureFile(look.emissionTex, false, dir, texFiles) : null,
+                color = new[] { c.r, c.g, c.b, 1f },
+                emission = new[] { e.r, e.g, e.b },
+                normalStrength = look.normalScale,
+                cutout = look.cutout,
+                transparent = look.transparent,
+                backfaceCulling = look.cull != 0,
+            };
+        }
+
+        /// <summary>The texture's own file when Blender can read it, otherwise a PNG of what it shows.</summary>
+        static string TextureFile(Texture t, bool normal, string dir, Dictionary<(Texture, bool), string> cache)
+        {
+            if (t == null) return null;
+            if (cache.TryGetValue((t, normal), out var done)) return done;
+            string path = AssetDatabase.GetAssetPath(t);
+            string result = null;
+            if (!string.IsNullOrEmpty(path) && s_BlenderReadable.Contains(Path.GetExtension(path)) && AssetDatabase.LoadMainAssetAtPath(path) == t)
+            {
+                string full = Path.GetFullPath(path);
+                if (File.Exists(full)) result = full;
+            }
+            if (result == null)
+            {
+                var tex = QuestTextures.Render(t, Mathf.Max(4, t.width), Mathf.Max(4, t.height), normal ? 1 : 0, normal);
+                result = Path.Combine(dir, ProjectIO.Safe(t.name) + "_" + cache.Count + ".png");
+                File.WriteAllBytes(result, tex.EncodeToPNG());
+                UnityEngine.Object.DestroyImmediate(tex);
+            }
+            cache[(t, normal)] = result;
+            return result;
+        }
+
+        // ------------------------------------------------------------------ Blender side
+
+        const string k_Script = @"# Written by Avi Tools: builds the exported avatar in a new Blender scene.
+import bpy, json, os
+import numpy as np
+
+D = os.path.dirname(os.path.abspath(__file__))
+man = json.load(open(os.path.join(D, 'avatar.json'), encoding='utf-8'))
+
+def window():
+    wm = bpy.context.window_manager
+    return wm.windows[0] if wm and len(wm.windows) else None
+
+scene = bpy.data.scenes.new(man['name'])
+win = window()
+if win is not None:
+    win.scene = scene
+vl = scene.view_layers[0]
+root = bpy.data.collections.new(man['name'])
+scene.collection.children.link(root)
+
+def override(**kw):
+    ctx = dict(scene=scene, view_layer=vl)
+    if win is not None:
+        ctx['window'] = win
+        ctx['screen'] = win.screen
+        for area in win.screen.areas:
+            if area.type == 'VIEW_3D':
+                ctx['area'] = area
+                ctx['region'] = [r for r in area.regions if r.type == 'WINDOW'][0]
+                break
+    ctx.update(kw)
+    return bpy.context.temp_override(**ctx)
+
+# ---------------------------------------------------------------- armature
+arm_obj = None
+if man['bones']:
+    arm = bpy.data.armatures.new(man['name'] + ' Armature')
+    arm_obj = bpy.data.objects.new('Armature', arm)
+    root.objects.link(arm_obj)
+    arm.display_type = 'STICK'
+    arm_obj.show_in_front = True
+    vl.objects.active = arm_obj
+    arm_obj.select_set(True, view_layer=vl)
+    with override(active_object=arm_obj, object=arm_obj, selected_objects=[arm_obj]):
+        bpy.ops.object.mode_set(mode='EDIT')
+        ebs = []
+        for b in man['bones']:
+            eb = arm.edit_bones.new(b['name'])
+            eb.head = b['head']
+            eb.tail = b['tail']
+            ebs.append(eb)
+        for b, eb in zip(man['bones'], ebs):
+            if b['parent'] >= 0:
+                eb.parent = ebs[b['parent']]
+        bpy.ops.object.mode_set(mode='OBJECT')
+bone_names = [b['name'] for b in man['bones']]
+
+# ---------------------------------------------------------------- materials
+images = {}
+def image(path, non_color):
+    if not path:
+        return None
+    key = (path, non_color)
+    if key not in images:
+        try:
+            img = bpy.data.images.load(path, check_existing=True)
+            if non_color:
+                img.colorspace_settings.name = 'Non-Color'
+            images[key] = img
+        except Exception as e:
+            print('Avi Tools: could not load', path, e)
+            images[key] = None
+    return images[key]
+
+def socket(node, *names):
+    for n in names:
+        if n in node.inputs:
+            return node.inputs[n]
+    return None
+
+mats = []
+for m in man['materials']:
+    mat = bpy.data.materials.new(m['name'])
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
+    col = m['color']
+    base = image(m['baseTex'], False)
+    if base:
+        tex = nt.nodes.new('ShaderNodeTexImage'); tex.image = base; tex.location = (-700, 300)
+        out = tex.outputs['Color']
+        if any(abs(c - 1.0) > 0.001 for c in col[:3]):
+            mix = nt.nodes.new('ShaderNodeMixRGB'); mix.blend_type = 'MULTIPLY'; mix.inputs[0].default_value = 1.0
+            mix.inputs[2].default_value = col; mix.location = (-400, 300)
+            nt.links.new(out, mix.inputs[1]); out = mix.outputs[0]
+        nt.links.new(out, socket(bsdf, 'Base Color'))
+        if m['cutout'] or m['transparent']:
+            nt.links.new(tex.outputs['Alpha'], socket(bsdf, 'Alpha'))
+            for attr, val in (('blend_method', 'CLIP' if m['cutout'] else 'BLEND'), ('surface_render_method', 'DITHERED')):
+                try: setattr(mat, attr, val)
+                except Exception: pass
+    else:
+        socket(bsdf, 'Base Color').default_value = col
+    nrm = image(m['normalTex'], True)
+    if nrm:
+        tex = nt.nodes.new('ShaderNodeTexImage'); tex.image = nrm; tex.location = (-700, -100)
+        nm = nt.nodes.new('ShaderNodeNormalMap'); nm.location = (-400, -100)
+        nm.inputs['Strength'].default_value = m['normalStrength']
+        nt.links.new(tex.outputs['Color'], nm.inputs['Color'])
+        nt.links.new(nm.outputs['Normal'], socket(bsdf, 'Normal'))
+    em = m['emission']
+    if max(em) > 0.004:
+        ecol = socket(bsdf, 'Emission Color', 'Emission')
+        estr = socket(bsdf, 'Emission Strength')
+        peak = max(em)
+        if estr is not None:
+            estr.default_value = max(1.0, peak)
+        tint = [c / max(1.0, peak) for c in em] + [1.0]
+        etex = image(m['emissionTex'], False)
+        if etex:
+            tex = nt.nodes.new('ShaderNodeTexImage'); tex.image = etex; tex.location = (-700, -450)
+            mix = nt.nodes.new('ShaderNodeMixRGB'); mix.blend_type = 'MULTIPLY'; mix.inputs[0].default_value = 1.0
+            mix.inputs[2].default_value = tint; mix.location = (-400, -450)
+            nt.links.new(tex.outputs['Color'], mix.inputs[1])
+            nt.links.new(mix.outputs[0], ecol)
+        else:
+            ecol.default_value = tint
+    mat.use_backface_culling = bool(m['backfaceCulling'])
+    mats.append(mat)
+
+# ---------------------------------------------------------------- meshes
+f32, i32 = np.dtype('<f4'), np.dtype('<i4')
+hidden = []
+for mj in man['meshes']:
+    data = open(os.path.join(D, mj['file']), 'rb').read()
+    n, t = mj['vertices'], mj['triangles']
+    off = 0
+    def take(dtype, count):
+        global off
+        a = np.frombuffer(data, dtype=dtype, count=count, offset=off)
+        off += count * 4
+        return a
+    pos = take(f32, n * 3).reshape(n, 3)
+    nrm = take(f32, n * 3).reshape(n, 3) if mj['hasNormals'] else None
+    uv = take(f32, n * 2).reshape(n, 2) if mj['hasUV'] else None
+    idx = take(i32, t * 3)
+    tmat = take(i32, t)
+    if mj['skinned']:
+        bones = take(i32, n * 4).reshape(n, 4)
+        weights = take(f32, n * 4).reshape(n, 4)
+
+    me = bpy.data.meshes.new(mj['name'])
+    me.vertices.add(n)
+    me.vertices.foreach_set('co', pos.ravel())
+    me.loops.add(t * 3)
+    me.loops.foreach_set('vertex_index', idx)
+    me.polygons.add(t)
+    me.polygons.foreach_set('loop_start', np.arange(0, t * 3, 3, dtype=np.int32))
+    try:
+        me.polygons.foreach_set('loop_total', np.full(t, 3, dtype=np.int32))
+    except Exception:
+        pass
+    slot_of = {}
+    for s, mi in enumerate(mj['materials']):
+        if mi >= 0:
+            slot_of[s] = len(me.materials)
+            me.materials.append(mats[mi])
+    if slot_of:
+        me.polygons.foreach_set('material_index', np.array([slot_of.get(int(s), 0) for s in tmat], dtype=np.int32))
+    if uv is not None:
+        layer = me.uv_layers.new(name='UVMap')
+        layer.data.foreach_set('uv', uv[idx].ravel())
+    me.update()
+    me.polygons.foreach_set('use_smooth', np.ones(t, dtype=bool))
+    if nrm is not None:
+        try:
+            if hasattr(me, 'use_auto_smooth'):
+                me.use_auto_smooth = True
+            me.normals_split_custom_set_from_vertices(nrm)
+        except Exception as e:
+            print('Avi Tools: normals', e)
+
+    obj = bpy.data.objects.new(mj['name'], me)
+    root.objects.link(obj)
+
+    if mj['shapes']:
+        obj.shape_key_add(name='Basis', from_mix=False)
+        for sh in mj['shapes']:
+            off = sh['offset']
+            k = sh['count']
+            sidx = take(i32, k)
+            sdel = take(f32, k * 3).reshape(k, 3)
+            co = pos.copy()
+            co[sidx] += sdel
+            key = obj.shape_key_add(name=sh['name'], from_mix=False)
+            key.data.foreach_set('co', co.ravel())
+            key.value = sh['value']
+
+    if mj['skinned'] and arm_obj is not None:
+        groups = {}
+        for b in np.unique(bones[bones >= 0]):
+            groups[int(b)] = obj.vertex_groups.new(name=bone_names[int(b)])
+        for slot in range(4):
+            bcol, wcol = bones[:, slot], weights[:, slot]
+            ok = (bcol >= 0) & (wcol > 0)
+            for b in np.unique(bcol[ok]):
+                sel = ok & (bcol == b)
+                vs = np.nonzero(sel)[0]
+                ws = np.round(wcol[sel], 4)
+                for w in np.unique(ws):
+                    groups[int(b)].add(vs[ws == w].tolist(), float(w), 'ADD')
+        obj.parent = arm_obj
+        mod = obj.modifiers.new('Armature', 'ARMATURE')
+        mod.object = arm_obj
+    elif mj['parentBone'] and arm_obj is not None:
+        vl.update()
+        world = obj.matrix_world.copy()
+        obj.parent = arm_obj
+        obj.parent_type = 'BONE'
+        obj.parent_bone = mj['parentBone']
+        vl.update()
+        obj.matrix_world = world
+    if mj['hidden']:
+        hidden.append(obj)
+
+vl.update()
+for obj in hidden:
+    obj.hide_set(True, view_layer=vl)
+    obj.hide_render = True
+
+# Frame the avatar in every 3D view and show textures.
+if win is not None:
+    for area in win.screen.areas:
+        if area.type == 'VIEW_3D':
+            for space in area.spaces:
+                if space.type == 'VIEW_3D':
+                    space.shading.type = 'MATERIAL'
+            try:
+                with override(area=area, region=[r for r in area.regions if r.type == 'WINDOW'][0]):
+                    bpy.ops.view3d.view_all(center=False)
+            except Exception:
+                pass
+print('Avi Tools: imported', man['name'])
+";
+    }
+}

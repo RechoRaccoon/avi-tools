@@ -21,6 +21,7 @@ namespace AviTools
         public static Texture2D Undo => Get("avi-undo");
         public static Texture2D Redo => Get("avi-redo");
         public static Texture2D Merge => Get("avi-merge");
+        public static Texture2D Optimizer => Get("avi-optimizer");
 
         public static Texture2D Get(string name)
         {
