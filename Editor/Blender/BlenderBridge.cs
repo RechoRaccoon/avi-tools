@@ -89,8 +89,9 @@ namespace AviTools
 
         /// <summary>
         /// Finds Blender without asking: the default install folders first (every drive's Program Files\Blender
-        /// Foundation, newest version wins), then the .blend file association and Blender's registry keys, Steam
-        /// libraries, the Microsoft Store, and PATH. Only when none of those has it is the user asked once.
+        /// Foundation, newest version wins), then the .blend file association and Blender's registry keys, portable
+        /// builds in Downloads / Desktop / Documents / drive roots, Steam libraries, the Microsoft Store, and PATH.
+        /// Only when none of those has it is the user asked once. Whatever is found or picked is remembered.
         /// </summary>
         static string FindBlender()
         {
@@ -153,7 +154,12 @@ namespace AviTools
             best = Newest(Fix(more));
             if (best != null) return best;
 
-            // 3. Steam (every library), the Microsoft Store, PATH, and Mac / Linux.
+            // 3. Portable builds (the zip from blender.org, extracted anywhere handy): Downloads, Desktop, Documents
+            //    and the root of each drive, a few folders deep.
+            best = Newest(PortableBuilds());
+            if (best != null) return best;
+
+            // 4. Steam (every library), the Microsoft Store, PATH, and Mac / Linux.
             var rest = new List<string>();
             foreach (var lib in SteamLibraries()) rest.Add(Path.Combine(lib, "steamapps", "common", "Blender", "blender.exe"));
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -174,6 +180,53 @@ namespace AviTools
             foreach (var c in rest)
                 if (Exists(c)) return c;
             return null;
+        }
+
+        static List<string> PortableBuilds()
+        {
+            var found = new List<string>();
+            var roots = new List<string>();
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(home))
+            {
+                roots.Add(Path.Combine(home, "Downloads"));
+                roots.Add(Path.Combine(home, "Desktop"));
+                roots.Add(Path.Combine(home, "Documents"));
+                roots.Add(Path.Combine(home, "OneDrive", "Desktop"));
+                roots.Add(Path.Combine(home, "OneDrive", "Documents"));
+                roots.Add(home);
+            }
+            try
+            {
+                foreach (var drive in DriveInfo.GetDrives())
+                    if (drive.DriveType == DriveType.Fixed && drive.IsReady) roots.Add(drive.RootDirectory.FullName);
+            }
+            catch (Exception) { }
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in roots)
+                if (seen.Add(r)) Scan(r, 0, found);
+            return found;
+        }
+
+        /// <summary>Looks in folders whose name mentions Blender (and, near the top, every folder) for blender.exe, at most three levels down.</summary>
+        static void Scan(string dir, int depth, List<string> found)
+        {
+            if (depth > 3 || !Directory.Exists(dir)) return;
+            string[] subs;
+            try { subs = Directory.GetDirectories(dir); }
+            catch (Exception) { return; }
+            foreach (var sub in subs)
+            {
+                string name = Path.GetFileName(sub);
+                bool blenderish = name.IndexOf("blender", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!blenderish) continue;
+                foreach (var exe in new[] { "blender.exe", "blender" })
+                {
+                    string candidate = Path.Combine(sub, exe);
+                    if (Exists(candidate)) found.Add(candidate);
+                }
+                Scan(sub, depth + 1, found);   // zips often extract to blender-x\blender-x\blender.exe
+            }
         }
 
         static bool Exists(string path)
