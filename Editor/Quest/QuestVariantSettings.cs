@@ -20,11 +20,11 @@ namespace AviTools
         {
             EditorGUI.BeginChangeCheck();
             EditorGUIUtility.labelWidth = 170;
-            m_Options.combineTextures = EditorGUILayout.Toggle(new GUIContent("Combine materials", "Opaque materials share one Quest material with one base, one normal and one emission texture."), m_Options.combineTextures);
             m_Options.outlines = EditorGUILayout.Toggle(new GUIContent("Match PC outlines", "Rebuild Poiyomi / lilToon / other shader outlines as mesh outlines on Quest."), m_Options.outlines);
             using (new EditorGUI.DisabledScope(!m_Options.outlines))
                 m_Options.outlineScale = EditorGUILayout.Slider(new GUIContent("Outline width", "1 = the same width as on PC."), m_Options.outlineScale, 0.1f, 3f);
             m_Options.quality = (QuestTextures.Quality)EditorGUILayout.EnumPopup(new GUIContent("Texture quality", "Sharp keeps more detail, Small makes the download smaller."), m_Options.quality);
+            m_Options.budgetMb = EditorGUILayout.Slider(new GUIContent("Quest texture budget (MB)", "Textures shrink, least detailed first, until they fit this. Quest's whole download limit is 10 MB."), m_Options.budgetMb, 3f, 9.5f);
             m_Options.maxSize = EditorGUILayout.IntPopup("Largest Quest texture", m_Options.maxSize, new[] { "512", "1024", "2048" }, new[] { 512, 1024, 2048 });
             if (EditorGUI.EndChangeCheck()) m_Options.Save();
             EditorGUILayout.Space();

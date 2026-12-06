@@ -115,31 +115,82 @@ namespace AviTools
 
         // ------------------------------------------------------------------ Android settings
 
-        /// <summary>
-        /// Sets the copy's Android override: the smallest size (at most <paramref name="maxSize"/>) that keeps the
-        /// texture looking the same, and an ASTC block size that suits its role. Returns the Android size in bytes.
-        /// </summary>
-        public static long OptimizeForAndroid(Texture2D tex, Role role, Quality quality, int maxSize)
+        /// <summary>How one Quest texture looks at each Android size, measured once.</summary>
+        public sealed class Plan
         {
-            if (tex == null) return 0;
-            var imp = AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(tex)) as TextureImporter;
-            if (imp == null) return 0;
+            public Texture2D tex;
+            public Role role;
+            public TextureImporterFormat format;
+            public readonly List<int> sizes = new List<int>();      // largest first
+            public readonly List<double> psnr = new List<double>(); // quality of each size against the largest (99 = identical)
+            public int pick;                                        // index into sizes
 
-            int size = PickSize(tex, role, quality, maxSize);
-            var format = Format(role, quality);
+            public int Size => sizes[pick];
+            public long BytesAt(int i)
+            {
+                int w = tex.width, h = tex.height;
+                float k = Mathf.Min(1f, sizes[i] / (float)Mathf.Max(w, h));
+                return AstcBytes(Mathf.Max(1, Mathf.RoundToInt(w * k)), Mathf.Max(1, Mathf.RoundToInt(h * k)), Block(format), true);
+            }
+            public long Bytes => BytesAt(pick);
+        }
+
+        /// <summary>Measures a texture at every size from the largest allowed down to 64 and picks the smallest that looks the same.</summary>
+        public static Plan Measure(Texture2D tex, Role role, Quality quality, int maxSize)
+        {
+            var plan = new Plan { tex = tex, role = role, format = Format(role, quality) };
+            MeasureCurve(plan, maxSize);
+            double threshold = Threshold(role, quality);
+            plan.pick = 0;
+            for (int i = 1; i < plan.sizes.Count && plan.psnr[i] >= threshold; i++) plan.pick = i;
+            return plan;
+        }
+
+        /// <summary>
+        /// Shrinks textures until they fit the budget, always taking the step that loses the least detail (the
+        /// texture whose next size down still matches best), so flat and soft textures shrink before detailed ones.
+        /// </summary>
+        public static void FitBudget(List<Plan> plans, long budget)
+        {
+            long total = 0;
+            foreach (var p in plans) total += p.Bytes;
+            while (total > budget)
+            {
+                Plan best = null;
+                double bestScore = double.MinValue;
+                foreach (var p in plans)
+                {
+                    if (p.pick + 1 >= p.sizes.Count) continue;
+                    double score = p.psnr[p.pick + 1] + (p.role == Role.Color ? 0 : 3);   // masks and normals give way first
+                    if (score > bestScore) { bestScore = score; best = p; }
+                }
+                if (best == null) break;
+                total -= best.Bytes;
+                best.pick++;
+                total += best.Bytes;
+            }
+        }
+
+        /// <summary>Writes the plan into the copy's Android override (ASTC, best encoder quality). PC settings are left as they are.</summary>
+        public static void Apply(Plan plan)
+        {
+            var imp = AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(plan.tex)) as TextureImporter;
+            if (imp == null) return;
             var s = imp.GetPlatformTextureSettings("Android");
             s.overridden = true;
-            s.maxTextureSize = size;
-            s.format = format;
+            s.maxTextureSize = plan.Size;
+            s.format = plan.format;
             s.compressionQuality = 100;          // best ASTC encoding: sharper at the same file size
             s.resizeAlgorithm = TextureResizeAlgorithm.Mitchell;
             s.crunchedCompression = false;
             imp.SetPlatformTextureSettings(s);
             imp.SaveAndReimport();
+        }
 
-            int w = tex.width, h = tex.height;
-            float k = Mathf.Min(1f, size / (float)Mathf.Max(w, h));
-            return AstcBytes(Mathf.Max(1, Mathf.RoundToInt(w * k)), Mathf.Max(1, Mathf.RoundToInt(h * k)), Block(format), true);
+        static double Threshold(Role role, Quality quality)
+        {
+            double t = role == Role.Normal ? 38 : role == Role.Emission || role == Role.Mask ? 36 : 40;
+            return t + (quality == Quality.Sharp ? 4 : quality == Quality.Small ? -4 : 0);
         }
 
         public static TextureImporterFormat Format(Role role, Quality q)
@@ -181,17 +232,18 @@ namespace AviTools
         }
 
         /// <summary>
-        /// Halves the texture until it would visibly change: each candidate size is scaled back up and compared with
-        /// the full texture (PSNR). Flat colors end up tiny, painted detail keeps its resolution.
+        /// Each candidate size is made by halving, scaled back up and compared with the largest size (PSNR):
+        /// that is how much detail the smaller size loses.
         /// </summary>
-        static int PickSize(Texture2D tex, Role role, Quality quality, int maxSize)
+        static void MeasureCurve(Plan plan, int maxSize)
         {
+            var tex = plan.tex;
+            var role = plan.role;
             int native = NextPow2(Mathf.Max(tex.width, tex.height), 8192);
             int top = Mathf.Min(native, maxSize);
-            if (top <= 64) return top;
-
-            float threshold = role == Role.Normal ? 38f : role == Role.Emission || role == Role.Mask ? 36f : 40f;
-            threshold += quality == Quality.Sharp ? 4f : quality == Quality.Small ? -4f : 0f;
+            plan.sizes.Add(top);
+            plan.psnr.Add(99);
+            if (top <= 64) return;
 
             float aspect = tex.height / (float)Mathf.Max(1, tex.width);
             int rw = tex.width >= tex.height ? top : Mathf.Max(4, Mathf.RoundToInt(top / aspect));
@@ -208,7 +260,6 @@ namespace AviTools
                 BlitPass(tex, reference, pass);
                 var refPixels = Read(reference, linear);
 
-                int best = top;
                 var level = reference;
                 int lw = rw, lh = rh;
                 var up = Temp(rw, rh, rwMode, temps);
@@ -220,16 +271,14 @@ namespace AviTools
                     Graphics.Blit(level, half);          // exact half: bilinear = 2x2 box filter
                     level = half;
                     Graphics.Blit(level, up);
-                    var pixels = Read(up, linear);
-                    if (Psnr(refPixels, pixels, role == Role.Normal) < threshold) break;
-                    best = size;
+                    plan.sizes.Add(size);
+                    plan.psnr.Add(Psnr(refPixels, Read(up, linear), role == Role.Normal));
                 }
-                return best;
             }
             catch (Exception e)
             {
                 Debug.LogWarning($"Avi Tools: couldn't measure the detail of \"{tex.name}\", keeping it at {top}.\n{e.Message}", tex);
-                return top;
+                while (plan.sizes.Count > 1) { plan.sizes.RemoveAt(1); plan.psnr.RemoveAt(1); }
             }
             finally
             {
