@@ -82,6 +82,7 @@ namespace AviTools
             if (target < 0 || target >= s_Steps.Count) return;
             s_Index = target;
             s_Steps[target].Apply(name);
+            Rig.Bind();
             Notify();
         }
 
@@ -90,6 +91,7 @@ namespace AviTools
             if (Rig == null) return;
             Push();
             PoseSnapshot.Rest(Rig).Apply("Reset Pose");
+            Rig.Bind();
             Push();
             Notify();
         }

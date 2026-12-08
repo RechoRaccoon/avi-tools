@@ -7,6 +7,8 @@ namespace AviTools
 {
     /// <summary>
     /// Blender-style armature over the avatar: click a bone, rotate it with the handle (the root bone also moves).
+    /// Bones of clothing and accessories show too, whether parented under the avatar's bones or joined by an
+    /// Armature Link, and linked clothing follows the avatar bones it joins (see <see cref="PoseRig"/>).
     /// The pose lives on the real bones, so it stays when switching tools and is keyed while the Animation window records.
     /// </summary>
     public sealed class AviArmatureTool : AviTool
@@ -76,7 +78,7 @@ namespace AviTools
             m_Ids.Clear();
             foreach (var b in rig.Bones)
             {
-                if (b.t == null) continue;
+                if (b.t == null || b.hidden) continue;
                 int id = GUIUtility.GetControlID(s_Hash, FocusType.Passive);
                 m_Ids[b] = id;
                 if (e.type == EventType.Layout || e.type == EventType.MouseMove)
@@ -88,7 +90,7 @@ namespace AviTools
             if (e.type == EventType.Repaint) DrawBones(rig, sv.camera, selected);
             if (e.type == EventType.MouseMove) sv.Repaint();
 
-            if (selected != null) BoneHandle(selected);
+            if (selected != null && !selected.hidden) BoneHandle(rig, selected);
 
             // A handle drag just ended: that's one pose step.
             if (m_Editing && GUIUtility.hotControl == 0)
@@ -114,7 +116,7 @@ namespace AviTools
             }
         }
 
-        void BoneHandle(PoseRig.Bone bone)
+        void BoneHandle(PoseRig rig, PoseRig.Bone bone)
         {
             var t = bone.t;
             bool local = Tools.pivotRotation == PivotRotation.Local;
@@ -133,6 +135,9 @@ namespace AviTools
             if (!local) m_GlobalRot = rot;
             if (bone.parent == null) t.position = pos;
             PrefabUtility.RecordPrefabInstancePropertyModifications(t);
+            // Linked clothing follows the avatar bones it joins; a linked bone posed itself keeps its new place.
+            if (bone.follow != null) rig.Bind(bone);
+            rig.Follow();
             m_Editing = true;
         }
 
@@ -141,7 +146,7 @@ namespace AviTools
             var camPos = cam.transform.position;
             m_Order.Clear();
             foreach (var b in rig.Bones)
-                if (b.t != null) m_Order.Add((b, (b.t.position - camPos).sqrMagnitude));
+                if (b.t != null && !b.hidden) m_Order.Add((b, (b.t.position - camPos).sqrMagnitude));
             m_Order.Sort((x, y) => y.dist.CompareTo(x.dist));   // far to near
 
             m_Verts.Clear(); m_Colors.Clear(); m_Idx.Clear(); m_Lines.Clear();
