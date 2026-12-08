@@ -69,7 +69,7 @@ namespace AviTools
             try
             {
                 Directory.CreateDirectory(dir);
-                Export(avatar, dir);
+                Export(avatar, dir, "Open in Blender");
                 string script = Path.Combine(dir, "import_avatar.py");
                 File.WriteAllText(script, k_Script, new UTF8Encoding(false));
                 EditorUtility.DisplayProgressBar("Open in Blender", "Starting Blender", 1f);
@@ -82,6 +82,84 @@ namespace AviTools
                 EditorUtility.DisplayDialog("Open in Blender", "Couldn't open the avatar in Blender:\n\n" + e.Message, "OK");
             }
             finally { EditorUtility.ClearProgressBar(); }
+        }
+
+        /// <summary>
+        /// One click to an FBX: builds the same scene as Open in Blender in a background Blender (no window), with
+        /// linked clothing and accessories on the avatar's own bones, then exports it as an FBX with the textures
+        /// embedded. Ready for animating in Blender or other tools, or importing into Resonite. Objects hidden in
+        /// Unity are left out. Nothing in the Unity project or scene is changed.
+        /// </summary>
+        public static void ExportFbx(GameObject avatar)
+        {
+            const string title = "Export FBX";
+            if (avatar == null) return;
+            string blender = FindBlender();
+            if (blender == null) return;
+
+            string safeName = ProjectIO.Safe(avatar.name.Replace('/', ' '));
+            string lastDir = EditorPrefs.GetString("AviTools.FbxFolder", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+            string target = EditorUtility.SaveFilePanel(title, lastDir, safeName + ".fbx", "fbx");
+            if (string.IsNullOrEmpty(target)) return;
+            EditorPrefs.SetString("AviTools.FbxFolder", Path.GetDirectoryName(target));
+
+            string dir = Path.Combine(Path.GetTempPath(), "AviTools Blender", safeName + " " + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            var log = new StringBuilder();
+            try
+            {
+                Directory.CreateDirectory(dir);
+                Export(avatar, dir, title);
+                string script = Path.Combine(dir, "import_avatar.py");
+                File.WriteAllText(script, k_Script, new UTF8Encoding(false));
+                if (File.Exists(target)) File.Delete(target);
+
+                var psi = new ProcessStartInfo(blender, "--background --factory-startup --python-exit-code 1 --python \"" + script + "\" -- --fbx \"" + target + "\"")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    WorkingDirectory = dir,
+                };
+                using (var proc = new Process { StartInfo = psi })
+                {
+                    proc.OutputDataReceived += (_, e) => { if (e.Data != null) lock (log) log.AppendLine(e.Data); };
+                    proc.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (log) log.AppendLine(e.Data); };
+                    proc.Start();
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    var started = DateTime.Now;
+                    while (!proc.WaitForExit(100))
+                    {
+                        float t = (float)(DateTime.Now - started).TotalSeconds;
+                        if (EditorUtility.DisplayCancelableProgressBar(title, "Blender is building and exporting the avatar (" + Mathf.FloorToInt(t) + "s)", Mathf.Clamp01(t / 60f)))
+                        {
+                            try { proc.Kill(); } catch (Exception) { }
+                            return;
+                        }
+                    }
+                    proc.WaitForExit();
+                    File.WriteAllText(Path.Combine(dir, "blender_log.txt"), log.ToString(), new UTF8Encoding(false));
+                    if (proc.ExitCode != 0 || !File.Exists(target))
+                        throw new Exception("Blender stopped with code " + proc.ExitCode + ".\n\n" + Tail(log.ToString(), 12) + "\n\nFull log: " + Path.Combine(dir, "blender_log.txt"));
+                }
+                Debug.Log("Avi Tools: exported \"" + avatar.name + "\" to " + target, avatar);
+                EditorUtility.RevealInFinder(target);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                EditorUtility.ClearProgressBar();
+                EditorUtility.DisplayDialog(title, "Couldn't export the avatar:\n\n" + e.Message, "OK");
+            }
+            finally { EditorUtility.ClearProgressBar(); }
+        }
+
+        static string Tail(string text, int lines)
+        {
+            var all = text.TrimEnd().Split('\n');
+            int from = Math.Max(0, all.Length - lines);
+            return string.Join("\n", all, from, all.Length - from).Trim();
         }
 
         [MenuItem("Tools/Avi Tools/Set Blender Location…", false, 201)]
@@ -339,9 +417,17 @@ namespace AviTools
 
         static float[] F(Vector3 v) => new[] { v.x, v.y, v.z };
 
-        static void Export(GameObject avatar, string dir)
+        static void Export(GameObject avatar, string dir, string title)
         {
             var man = new Manifest { name = avatar.name.Replace('/', ' ') };
+
+            // Clothing and accessories joined by VRCFury Armature Link or Modular Avatar Merge Armature are folded
+            // onto the avatar's own bones (or parented under them), so they move with the body in Blender instead
+            // of sitting on a second, disconnected skeleton.
+            var links = ArmatureLinks.Find(avatar);
+            if (links.Links > 0)
+                Debug.Log($"Avi Tools: {links.Links} armature link(s) on \"{avatar.name}\" joined to the avatar's armature ({links.Merged.Count} bones merged, {links.Reparented.Count} parented).", avatar);
+            foreach (var note in links.Notes) Debug.LogWarning("Avi Tools: " + note, avatar);
             var renderers = new List<Renderer>();
             foreach (var r in avatar.GetComponentsInChildren<Renderer>(true))
                 if ((r is SkinnedMeshRenderer s && s.sharedMesh != null) || (r is MeshRenderer && r.GetComponent<MeshFilter>()?.sharedMesh != null))
@@ -359,15 +445,17 @@ namespace AviTools
                 var all = smr.sharedMesh.GetAllBoneWeights();
                 for (int i = 0; i < all.Length; i++)
                     if (all[i].weight > 0f && all[i].boneIndex >= 0 && all[i].boneIndex < bones.Length && bones[all[i].boneIndex] != null)
-                        weighted.Add(bones[all[i].boneIndex]);
+                        weighted.Add(links.Resolve(bones[all[i].boneIndex]));
             }
             var boneIndex = new Dictionary<Transform, int>();
             var boneList = new List<Transform>();
-            bool IsContainer(Transform t) => t.parent == avatar.transform && !weighted.Contains(t);
+            bool IsContainer(Transform t) => links.Parent(t) == avatar.transform && !weighted.Contains(t);
+            var visiting = new HashSet<Transform>();
             void AddBone(Transform t)
             {
-                if (t == null || boneIndex.ContainsKey(t) || t == avatar.transform || IsContainer(t)) return;
-                if (t.parent != null && t.parent != avatar.transform && t.IsChildOf(avatar.transform)) AddBone(t.parent);
+                if (t == null || boneIndex.ContainsKey(t) || t == avatar.transform || IsContainer(t) || !visiting.Add(t)) return;
+                var p = links.Parent(t);
+                if (p != null && p != avatar.transform && p.IsChildOf(avatar.transform)) AddBone(p);
                 boneIndex[t] = boneList.Count;
                 boneList.Add(t);
             }
@@ -384,18 +472,29 @@ namespace AviTools
             // humanoid mapping when there is one, so Hips points up to Spine, UpperArm to LowerArm and so on), and
             // end bones (head, toes, finger tips) continue their parent's direction at a fraction of its length.
             var next = HumanoidChain(avatar);
+            var parentOf = new Transform[boneList.Count];
+            var kidsOf = new Dictionary<Transform, List<Transform>>();
+            for (int i = 0; i < boneList.Count; i++)
+            {
+                var p = links.Parent(boneList[i]);
+                if (p == null || !boneIndex.ContainsKey(p)) continue;
+                parentOf[i] = p;
+                if (!kidsOf.TryGetValue(p, out var kl)) kidsOf[p] = kl = new List<Transform>();
+                kl.Add(boneList[i]);
+            }
             var tails = new Vector3[boneList.Count];
             for (int i = 0; i < boneList.Count; i++)
             {
                 var t = boneList[i];
                 Vector3 head = t.position, tail;
-                bool hasParent = t.parent != null && boneIndex.ContainsKey(t.parent);
-                Vector3 parentDir = hasParent ? head - t.parent.position : Vector3.zero;
+                var par = parentOf[i];
+                bool hasParent = par != null;
+                Vector3 parentDir = hasParent ? head - par.position : Vector3.zero;
                 float parentLen = 0f;
                 if (hasParent)
                 {
-                    int pi = boneIndex[t.parent];
-                    Vector3 pv = tails[pi] - t.parent.position;
+                    int pi = boneIndex[par];
+                    Vector3 pv = tails[pi] - par.position;
                     parentLen = pv.magnitude;
                     if (parentDir.sqrMagnitude < 1e-10f) parentDir = pv;
                 }
@@ -413,10 +512,10 @@ namespace AviTools
                     float best = float.NegativeInfinity;
                     int kids = 0;
                     Transform onlyKid = null;
-                    for (int c = 0; c < t.childCount; c++)
+                    kidsOf.TryGetValue(t, out var kids0);
+                    for (int c = 0; kids0 != null && c < kids0.Count; c++)
                     {
-                        var ch = t.GetChild(c);
-                        if (!boneIndex.ContainsKey(ch)) continue;
+                        var ch = kids0[c];
                         Vector3 d = ch.position - head;
                         if (d.sqrMagnitude < 1e-10f) continue;
                         kids++;
@@ -439,7 +538,7 @@ namespace AviTools
                 man.bones.Add(new BoneJ
                 {
                     name = boneNames[i],
-                    parent = t.parent != null && boneIndex.TryGetValue(t.parent, out int p) ? p : -1,
+                    parent = par != null && boneIndex.TryGetValue(par, out int p) ? p : -1,
                     head = F(B(head)),
                     tail = F(B(tail)),
                 });
@@ -451,7 +550,7 @@ namespace AviTools
             for (int ri = 0; ri < renderers.Count; ri++)
             {
                 var r = renderers[ri];
-                EditorUtility.DisplayProgressBar("Open in Blender", "Exporting " + r.name, ri / (float)renderers.Count);
+                EditorUtility.DisplayProgressBar(title, "Exporting " + r.name, ri / (float)renderers.Count);
                 var mats = r.sharedMaterials;
                 var mesh = r is SkinnedMeshRenderer sm ? sm.sharedMesh : r.GetComponent<MeshFilter>().sharedMesh;
                 var mj = new MeshJ
@@ -473,11 +572,16 @@ namespace AviTools
                     }
                     mj.materials[s] = mi;
                 }
-                if (!(r is SkinnedMeshRenderer))
-                    for (var p = r.transform; p != null; p = p.parent)
-                        if (boneIndex.TryGetValue(p, out int bi)) { mj.parentBone = boneNames[bi]; break; }
+                WriteMesh(r, mesh, Path.Combine(dir, mj.file), mj, boneIndex, links);
 
-                WriteMesh(r, mesh, Path.Combine(dir, mj.file), mj, boneIndex);
+                // Anything not skinned (props, accessories, skinned meshes without bones) rides on the nearest bone
+                // above it, following armature links, so a hat under a linked head bone moves with the head.
+                if (!mj.skinned)
+                {
+                    int guard = 0;
+                    for (var p = r.transform; p != null && p != avatar.transform && guard < 256; p = links.Parent(p), guard++)
+                        if (boneIndex.TryGetValue(links.Resolve(p), out int bi)) { mj.parentBone = boneNames[bi]; break; }
+                }
                 man.meshes.Add(mj);
             }
             File.WriteAllText(Path.Combine(dir, "avatar.json"), JsonUtility.ToJson(man), new UTF8Encoding(false));
@@ -533,7 +637,7 @@ namespace AviTools
             return map;
         }
 
-        static void WriteMesh(Renderer r, Mesh mesh, string path, MeshJ mj, Dictionary<Transform, int> boneIndex)
+        static void WriteMesh(Renderer r, Mesh mesh, string path, MeshJ mj, Dictionary<Transform, int> boneIndex, ArmatureLinks links)
         {
             int n = mesh.vertexCount;
             var verts = mesh.vertices;
@@ -569,7 +673,7 @@ namespace AviTools
                         if (bw.boneIndex < 0 || bw.boneIndex >= bm.Length) continue;
                         Add(ref m, bm[bw.boneIndex], bw.weight);
                         total += bw.weight;
-                        if (k < 4 && bones[bw.boneIndex] != null && boneIndex.TryGetValue(bones[bw.boneIndex], out int gi))
+                        if (k < 4 && bones[bw.boneIndex] != null && boneIndex.TryGetValue(links.Resolve(bones[bw.boneIndex]), out int gi))
                         {
                             boneOf[v * 4 + k] = gi;
                             weightOf[v * 4 + k] = bw.weight;
@@ -710,20 +814,31 @@ namespace AviTools
         // ------------------------------------------------------------------ Blender side
 
         const string k_Script = @"# Written by Avi Tools: builds the exported avatar in a new Blender scene.
-import bpy, json, os
+import bpy, json, os, sys
 import numpy as np
 
 D = os.path.dirname(os.path.abspath(__file__))
 man = json.load(open(os.path.join(D, 'avatar.json'), encoding='utf-8'))
 
+# Export FBX passes: -- --fbx <path>. Blender then runs without a window, builds the avatar in an empty file and
+# writes the FBX.
+args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+EXPORT = args[args.index('--fbx') + 1] if '--fbx' in args and args.index('--fbx') + 1 < len(args) else None
+
 def window():
     wm = bpy.context.window_manager
     return wm.windows[0] if wm and len(wm.windows) else None
 
-scene = bpy.data.scenes.new(man['name'])
-win = window()
-if win is not None:
-    win.scene = scene
+if EXPORT:
+    bpy.ops.wm.read_homefile(use_empty=True)
+    scene = bpy.context.scene
+    scene.name = man['name']
+    win = None
+else:
+    scene = bpy.data.scenes.new(man['name'])
+    win = window()
+    if win is not None:
+        win.scene = scene
 vl = scene.view_layers[0]
 root = bpy.data.collections.new(man['name'])
 scene.collection.children.link(root)
@@ -932,9 +1047,28 @@ for mj in man['meshes']:
         hidden.append(obj)
 
 vl.update()
+if EXPORT:
+    # Hidden objects (toggled-off outfits and props) stay out of the FBX, so it shows what Unity shows.
+    for obj in hidden:
+        bpy.data.objects.remove(obj, do_unlink=True)
+    hidden = []
 for obj in hidden:
     obj.hide_set(True, view_layer=vl)
     obj.hide_render = True
+
+if EXPORT:
+    opts = dict(filepath=EXPORT, object_types={'ARMATURE', 'MESH'}, use_mesh_modifiers=False,
+                mesh_smooth_type='FACE', add_leaf_bones=False, primary_bone_axis='Y', secondary_bone_axis='X',
+                use_armature_deform_only=False, bake_anim=False, apply_unit_scale=True,
+                apply_scale_options='FBX_SCALE_ALL', axis_forward='-Z', axis_up='Y',
+                path_mode='COPY', embed_textures=True, use_custom_props=False)
+    known = bpy.ops.export_scene.fbx.get_rna_type().properties.keys()
+    opts = {k: v for k, v in opts.items() if k in known}
+    with override():
+        result = bpy.ops.export_scene.fbx(**opts)
+    if 'FINISHED' not in result:
+        raise RuntimeError('FBX export did not finish: %s' % (result,))
+    print('Avi Tools: exported', EXPORT)
 
 # Frame the avatar in every 3D view and show textures.
 if win is not None:
