@@ -53,9 +53,19 @@ namespace AviTools
             SceneView.RepaintAll();
         }
 
+        /// <summary>
+        /// Something else was selected, so the Inspector no longer shows the Avi panel: the Avi tool button lets go too,
+        /// going back to the tool used before it (Move when that was an Avi tool as well).
+        /// </summary>
         static void OnSelectionChanged()
         {
-            if (Selection.activeTransform != null) AvatarSession.SetAvatarFrom(Selection.activeTransform);
+            if (AviPanelTarget.IsShown) return;
+            EditorApplication.delayCall += () =>
+            {
+                if (!AnyActive || AviPanelTarget.IsShown) return;
+                ToolManager.RestorePreviousPersistentTool();
+                if (AnyActive) Tools.current = Tool.Move;
+            };
         }
 
         /// <summary>Makes left-clicks ours instead of Unity's object picking. Returns this frame's control id.</summary>
@@ -63,8 +73,6 @@ namespace AviTools
         {
             int id = GUIUtility.GetControlID(hash, FocusType.Passive);
             if (Event.current.type == EventType.Layout) HandleUtility.AddDefaultControl(id);
-            // Something else was picked in the Hierarchy meanwhile: working in the Scene view brings the panel back.
-            else if (Event.current.type == EventType.MouseDown && !AviPanelTarget.IsShown) AviPanelTarget.Show();
             return id;
         }
 

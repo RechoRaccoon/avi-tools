@@ -7,7 +7,8 @@ namespace AviTools
 {
     /// <summary>
     /// What the Inspector shows while an Avi tool is active. Selecting it clears the scene selection and turns the
-    /// Inspector into the tool's panel; leaving the Avi tools deselects it again. With no Inspector open (a maximized
+    /// Inspector into the tool's panel; leaving the Avi tools deselects it again, and selecting anything else leaves the
+    /// Avi tools (see AviTool). With no Inspector open (a maximized
     /// Scene view), the panel gets its own Inspector, pinned full height to the Scene view's right edge.
     /// </summary>
     public sealed class AviPanelTarget : ScriptableObject
