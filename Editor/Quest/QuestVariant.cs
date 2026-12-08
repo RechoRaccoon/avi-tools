@@ -137,8 +137,9 @@ namespace AviTools
         }
 
         /// <summary>
-        /// Moves the copy along the avatar's right by its full width plus a gap, so the T-posed hands sit a little
-        /// apart (about 1 to 1.5 units for most avatars, more for big ones).
+        /// Moves the copy along the avatar's left by its full width plus a gap, so the T-posed hands sit a little
+        /// apart (about 1 to 1.5 units for most avatars, more for big ones). Seen from the front, as the Scene view
+        /// usually looks at an avatar, that's the viewer's right of the PC avatar.
         /// </summary>
         static void PlaceBeside(GameObject original, GameObject copy)
         {
@@ -160,7 +161,7 @@ namespace AviTools
             float width = max > min ? max - min : 1.2f;
             float offset = width + Mathf.Max(0.08f, width * 0.08f);
             Undo.RecordObject(copy.transform, "Create Quest Compatible Variant");
-            copy.transform.position = t.position + right * offset;
+            copy.transform.position = t.position - right * offset;
             copy.transform.rotation = t.rotation;
             PrefabUtility.RecordPrefabInstancePropertyModifications(copy.transform);
         }

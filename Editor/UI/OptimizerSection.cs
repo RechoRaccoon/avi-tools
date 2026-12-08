@@ -18,7 +18,7 @@ namespace AviTools
         static GameObject s_LastMeasured;
 
         readonly Label m_Name;
-        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Variant;
+        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Fbx, m_Variant;
         readonly Toggle m_SdkSteps;
         readonly VisualElement m_Size, m_Stats, m_Bones;
         readonly Label m_Overall, m_BonesHeader;
@@ -42,10 +42,13 @@ namespace AviTools
             top.Add(m_Pc);
             Add(top);
 
-            m_Blender = WideButton("Open in Blender", "Opens Blender with a new scene holding this avatar: meshes, armature, blend shapes and textures, set up with Blender materials. Objects hidden in Unity stay hidden. Nothing in Unity changes.",
+            m_Blender = WideButton("Open in Blender", "Opens Blender with a new scene holding this avatar: meshes, armature, blend shapes and textures, set up with Blender materials. Clothing linked with VRCFury Armature Link sits on the avatar's own bones. Objects hidden in Unity stay hidden. Nothing in Unity changes.",
                 () => { if (AvatarSession.Avatar != null) BlenderBridge.Open(AvatarSession.Avatar.gameObject); });
             Add(m_Blender);
-            m_Variant = WideButton("Create Quest Compatible Variant", "Duplicates the avatar beside itself as Name/Quest with Quest materials, textures and outlines. The PC avatar keeps its own.",
+            m_Fbx = WideButton("Export FBX (Blender / Resonite)", "Saves the avatar as an FBX in one click, built by Blender in the background: clothing and accessories linked with VRCFury Armature Link (or Modular Avatar Merge Armature) are joined to the avatar's own bones, and props parented under bones ride on them, so everything moves together for animating or in Resonite. Textures are embedded. Objects hidden in Unity are left out. Nothing in Unity changes.",
+                () => { if (AvatarSession.Avatar != null) BlenderBridge.ExportFbx(AvatarSession.Avatar.gameObject); });
+            Add(m_Fbx);
+            m_Variant = WideButton("Create Quest Compatible Variant", "Duplicates the avatar beside itself (on its left, the right side as you face it) as Name/Quest with Quest materials, textures and outlines. The PC avatar keeps its own.",
                 () => { if (AvatarSession.Avatar != null) { var q = QuestVariant.Create(AvatarSession.Avatar.gameObject); if (q != null) AvatarSession.SetAvatarFrom(q.transform); Schedule(); } });
             Add(m_Variant);
 
@@ -139,6 +142,7 @@ namespace AviTools
             UIUtil.SetOn(m_Pc, !mobile);
             m_Name.text = avatar != null ? avatar.name : "Pick an avatar in the Scene view or Hierarchy";
             m_Blender.SetEnabled(avatar != null);
+            m_Fbx.SetEnabled(avatar != null);
             m_Variant.SetEnabled(avatar != null);
             m_Variant.style.display = avatar != null && avatar.name.EndsWith("/Quest", StringComparison.OrdinalIgnoreCase) ? DisplayStyle.None : DisplayStyle.Flex;
             m_Measure.SetEnabled(avatar != null);
