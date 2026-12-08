@@ -42,15 +42,15 @@ namespace AviTools
             top.Add(m_Pc);
             Add(top);
 
+            m_Variant = WideButton("Create Quest Compatible Variant", "Duplicates the avatar beside itself (on its left, the right side as you face it) as Name/Quest with Quest materials, textures and outlines. The PC avatar keeps its own.",
+                () => { if (AvatarSession.Avatar != null) { var q = QuestVariant.Create(AvatarSession.Avatar.gameObject); if (q != null) AvatarSession.SetAvatarFrom(q.transform); Schedule(); } });
+            Add(m_Variant);
             m_Blender = WideButton("Open in Blender", "Opens Blender with a new scene holding this avatar: meshes, armature, blend shapes and textures, set up with Blender materials. Clothing linked with VRCFury Armature Link sits on the avatar's own bones. Objects hidden in Unity stay hidden. Nothing in Unity changes.",
                 () => { if (AvatarSession.Avatar != null) BlenderBridge.Open(AvatarSession.Avatar.gameObject); });
             Add(m_Blender);
             m_Fbx = WideButton("Export FBX (Blender / Resonite)", "Saves the avatar as an FBX in one click, built by Blender in the background: clothing and accessories linked with VRCFury Armature Link (or Modular Avatar Merge Armature) are joined to the avatar's own bones, and props parented under bones ride on them, so everything moves together for animating or in Resonite. Textures are embedded. Objects hidden in Unity are left out. Nothing in Unity changes.",
                 () => { if (AvatarSession.Avatar != null) BlenderBridge.ExportFbx(AvatarSession.Avatar.gameObject); });
             Add(m_Fbx);
-            m_Variant = WideButton("Create Quest Compatible Variant", "Duplicates the avatar beside itself (on its left, the right side as you face it) as Name/Quest with Quest materials, textures and outlines. The PC avatar keeps its own.",
-                () => { if (AvatarSession.Avatar != null) { var q = QuestVariant.Create(AvatarSession.Avatar.gameObject); if (q != null) AvatarSession.SetAvatarFrom(q.transform); Schedule(); } });
-            Add(m_Variant);
 
             Add(UIUtil.Separator());
             Add(Header("Upload size"));
