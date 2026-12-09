@@ -73,8 +73,7 @@ namespace AviTools
                 string script = Path.Combine(dir, "import_avatar.py");
                 File.WriteAllText(script, k_Script, new UTF8Encoding(false));
                 EditorUtility.DisplayProgressBar("Open in Blender", "Starting Blender", 1f);
-                var psi = new ProcessStartInfo(blender, "--python \"" + script + "\"") { UseShellExecute = false, WorkingDirectory = dir };
-                Process.Start(psi);
+                StartDetached(blender, "--python \"" + script + "\"", dir);
             }
             catch (Exception e)
             {
@@ -82,6 +81,29 @@ namespace AviTools
                 EditorUtility.DisplayDialog("Open in Blender", "Couldn't open the avatar in Blender:\n\n" + e.Message, "OK");
             }
             finally { EditorUtility.ClearProgressBar(); }
+        }
+
+        /// <summary>
+        /// Starts Blender as its own program, not tied to Unity. On Windows, blender.exe is a console program: started
+        /// straight from Unity it shared Unity's output handles and got a visible console window. Blender then froze
+        /// whenever it printed something nobody was reading (or while the console was in select mode after a click),
+        /// and closing that console closed Blender. blender-launcher.exe (next to blender.exe since Blender 3.0) runs
+        /// Blender with its console hidden, and starting it through the shell gives it no handles from Unity.
+        /// </summary>
+        static void StartDetached(string blender, string args, string dir)
+        {
+            if (Application.platform == RuntimePlatform.WindowsEditor)
+            {
+                string launcher = Path.Combine(Path.GetDirectoryName(blender) ?? "", "blender-launcher.exe");
+                var psi = new ProcessStartInfo(File.Exists(launcher) ? launcher : blender, args)
+                {
+                    UseShellExecute = true,
+                    WorkingDirectory = dir,
+                };
+                Process.Start(psi)?.Dispose();
+                return;
+            }
+            Process.Start(new ProcessStartInfo(blender, args) { UseShellExecute = false, WorkingDirectory = dir })?.Dispose();
         }
 
         /// <summary>
@@ -342,7 +364,8 @@ namespace AviTools
             {
                 if (string.IsNullOrEmpty(p)) continue;
                 string q = p.Trim().Trim('"');
-                // blender-launcher.exe sits next to blender.exe; start blender.exe itself so the script runs.
+                // blender-launcher.exe sits next to blender.exe; keep blender.exe as the path (Export FBX needs it, and
+                // Open in Blender picks the launcher next to it).
                 if (q.EndsWith("blender-launcher.exe", StringComparison.OrdinalIgnoreCase)) q = Path.Combine(Path.GetDirectoryName(q) ?? "", "blender.exe");
                 list.Add(q);
             }
