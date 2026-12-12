@@ -11,12 +11,14 @@ namespace AviTools
     /// Hierarchy right-click > Weight Paint From Body: skins a piece of clothing (a scarf, a shirt, a hat) to the
     /// avatar by copying the skin weights of the nearest body surface onto every vertex, so it bends with the body
     /// exactly where the body bends. Works on plain meshes (they become skinned meshes) and on skinned ones (their old
-    /// weights are replaced). Only the avatar's body meshes are copied from, never hair, ears or other accessories, so
-    /// nothing gets pulled along by bones that don't belong. One undo step.
+    /// weights are replaced). Only the avatar's body meshes are copied from, never hair, ears or other accessories.
+    /// Parts picked with Select Polygons follow the body and the rest moves stiffly with what it's joined to; without
+    /// a pick, parts sticking out from the body are found on their own. Bones can be left out (see
+    /// <see cref="WeightPaintWindow"/>). One undo step.
     /// </summary>
     static class WeightTransfer
     {
-        const string k_Menu = "GameObject/Weight Paint From Body";
+        const string k_Menu = "GameObject/Weight Paint From Body…";
         const string k_Title = "Weight Paint From Body";
         const string k_Folder = "Assets/Avi Tools/Weighted Clothing";
         const int k_MaxInfluences = 4;
@@ -26,13 +28,11 @@ namespace AviTools
         [MenuItem(k_Menu, false, 1)]
         static void Menu(MenuCommand cmd)
         {
-            // A context-menu command runs once per selected object: only act once, on all of them.
+            // A context-menu command runs once per selected object: only act once.
             if (cmd.context != null && Selection.gameObjects.Length > 1 && cmd.context != Selection.activeGameObject) return;
-            var targets = new List<GameObject>();
-            foreach (var go in Selection.gameObjects)
-                if (CanRun(go)) targets.Add(go);
-            if (targets.Count == 0 && cmd.context is GameObject c && CanRun(c)) targets.Add(c);
-            Run(targets);
+            var go = Selection.activeGameObject;
+            if (!CanRun(go)) go = cmd.context as GameObject;
+            if (CanRun(go)) WeightPaintWindow.Open(go);
         }
 
         [MenuItem(k_Menu, true)]
@@ -50,10 +50,11 @@ namespace AviTools
             return null;
         }
 
-        static bool CanRun(GameObject go) =>
+        internal static bool CanRun(GameObject go) =>
             go != null && !EditorUtility.IsPersistent(go) && !Application.isPlaying && MeshOf(go) != null;
 
-        public static void Run(List<GameObject> targets)
+        /// <summary>Weights the clothing; bones in <paramref name="excluded"/> hand their share to their nearest kept parent.</summary>
+        public static void Run(List<GameObject> targets, HashSet<Transform> excluded = null)
         {
             if (targets.Count == 0) return;
             Undo.IncrementCurrentGroup();
@@ -68,7 +69,7 @@ namespace AviTools
                     EditorUtility.DisplayProgressBar(k_Title, targets[i].name, (float)i / targets.Count);
                     try
                     {
-                        string problem = Transfer(targets[i], targets);
+                        string problem = Transfer(targets[i], targets, excluded, null);
                         if (problem != null) problems.Add(targets[i].name + ": " + problem);
                         else done.Add(targets[i].name);
                     }
@@ -105,8 +106,24 @@ namespace AviTools
             public float humanoid;      // share of the weight on humanoid bones
         }
 
-        /// <summary>Weights one clothing object. Returns why it couldn't, or null when it worked.</summary>
-        static string Transfer(GameObject go, List<GameObject> skip)
+        /// <summary>
+        /// The bones the body would give this clothing, strongest first, with the most weight each gets on any vertex.
+        /// Nothing in the scene changes.
+        /// </summary>
+        public static List<(Transform bone, float weight)> Preview(GameObject go, out string problem)
+        {
+            var list = new List<(Transform, float)>();
+            try { problem = Transfer(go, new List<GameObject> { go }, null, list); }
+            catch (Exception e) { Debug.LogException(e); problem = e.Message; }
+            finally { EditorUtility.ClearProgressBar(); }
+            return list;
+        }
+
+        /// <summary>
+        /// Weights one clothing object. Returns why it couldn't, or null when it worked. With <paramref name="preview"/>
+        /// it only lists the bones it would use and changes nothing.
+        /// </summary>
+        static string Transfer(GameObject go, List<GameObject> skip, HashSet<Transform> excluded, List<(Transform, float)> preview)
         {
             var avatar = FindAvatar(go.transform, skip, out bool outside);
             if (avatar == null) return "no avatar found. Put the clothing inside the avatar in the Hierarchy and try again.";
@@ -114,7 +131,7 @@ namespace AviTools
             var sources = BodySources(avatar, skip);
             if (sources.Count == 0) return "the avatar has no visible skinned body mesh to copy weights from.";
 
-            if (outside)
+            if (outside && preview == null)
             {
                 // The weights point at the avatar's bones, so the clothing has to live inside the avatar to upload with it.
                 Undo.SetTransformParent(go.transform, avatar, k_Title);
@@ -140,6 +157,10 @@ namespace AviTools
                     {
                         if (w <= 0f || i < 0 || i >= s.bones.Length || s.bones[i] == null) return -1;
                         var t = s.bones[i];
+                        // A bone left out hands its share to its nearest parent that's kept (the avatar root at worst).
+                        if (excluded != null)
+                            while (t != null && t != avatar && excluded.Contains(t)) t = t.parent;
+                        if (t == null) t = avatar;
                         if (!boneIndex.TryGetValue(t, out int id)) { id = bones.Count; bones.Add(t); boneIndex[t] = id; }
                         return id;
                     }
@@ -202,8 +223,31 @@ namespace AviTools
                         }
                     }
 
-                    // ---- parts that stick out away from the body move as one piece with where they attach
-                    Stiffen(dense, B, gap, adjacency, weldPos, grid.Size);
+                    if (preview != null)
+                    {
+                        var max = new float[B];
+                        for (int v = 0; v < welded; v++)
+                            for (int b = 0; b < B; b++) max[b] = Mathf.Max(max[b], dense[v * B + b]);
+                        for (int b = 0; b < B; b++)
+                            if (max[b] >= k_MinWeight) preview.Add((bones[b], max[b]));
+                        preview.Sort((x, y) => y.Item2.CompareTo(x.Item2));
+                        return null;
+                    }
+
+                    // ---- parts picked with Select Polygons follow the body; without a pick, parts away from it are found
+                    bool[] follow = null;
+                    var mask = PolySelection.MaskOf(cloth);
+                    if (mask != null && Array.IndexOf(mask, (byte)1) >= 0)
+                    {
+                        follow = new bool[welded];
+                        var ct = cloth.Triangles;
+                        for (int t = 0; t < mask.Length; t++)
+                            if (mask[t] != 0)
+                                for (int k = 0; k < 3; k++) follow[weld[ct[t * 3 + k]]] = true;
+                    }
+
+                    // ---- the other parts move as one piece with where they attach
+                    Stiffen(dense, B, gap, adjacency, weldPos, grid.Size, follow);
 
                     // ---- a light blend with neighbours, so a fold that jumps between two body parts doesn't crease
                     var next = new float[dense.Length];
@@ -475,9 +519,16 @@ namespace AviTools
         /// one set of weights: the average of the attached vertices it hangs from, or, for a loose piece that touches
         /// nothing attached, the weights of the attached vertex nearest to it. So it moves rigidly with its root.
         /// </summary>
-        static void Stiffen(float[] dense, int B, float[] gap, List<int>[] adjacency, List<Vector3> pos, float cell)
+        static void Stiffen(float[] dense, int B, float[] gap, List<int>[] adjacency, List<Vector3> pos, float cell, bool[] follow)
         {
             int n = gap.Length;
+            if (follow != null)
+            {
+                var unpicked = new bool[n];
+                for (int v = 0; v < n; v++) unpicked[v] = !follow[v];
+                Rigid(dense, B, unpicked, adjacency, pos);
+                return;
+            }
             var sorted = (float[])gap.Clone();
             Array.Sort(sorted);
             float median = sorted[n / 2];
@@ -531,6 +582,15 @@ namespace AviTools
             for (int v = 0; v < n; v++)
                 if (!loose[v] && sizes[part[v]] < biggest[island[v]] * 0.25f) { loose[v] = true; any = true; }
             if (!any) return;
+            Rigid(dense, B, loose, adjacency, pos);
+        }
+
+        static void Rigid(float[] dense, int B, bool[] loose, List<int>[] adjacency, List<Vector3> pos)
+        {
+            int n = loose.Length;
+            bool anyAttached = false;
+            for (int v = 0; v < n && !anyAttached; v++) anyAttached = !loose[v];
+            if (!anyAttached) return;
 
             var seen = new bool[n];
             var region = new List<int>();
