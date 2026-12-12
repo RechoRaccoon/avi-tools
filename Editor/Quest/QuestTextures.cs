@@ -124,7 +124,6 @@ namespace AviTools
             public readonly List<int> sizes = new List<int>();      // largest first
             public readonly List<double> psnr = new List<double>(); // quality of each size against the largest (99 = identical)
             public int pick;                                        // index into sizes
-            public int bias;                                        // > 0 shrinks sooner for the budget (low priority), < 0 later
 
             public int Size => sizes[pick];
             public long BytesAt(int i)
@@ -162,7 +161,7 @@ namespace AviTools
                 foreach (var p in plans)
                 {
                     if (p.pick + 1 >= p.sizes.Count) continue;
-                    double score = p.psnr[p.pick + 1] + (p.role == Role.Color ? 0 : 3) + p.bias;   // masks and normals give way first, then priority
+                    double score = p.psnr[p.pick + 1] + (p.role == Role.Color ? 0 : 3);   // masks and normals give way first
                     if (score > bestScore) { bestScore = score; best = p; }
                 }
                 if (best == null) break;

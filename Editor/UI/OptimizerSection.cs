@@ -18,7 +18,7 @@ namespace AviTools
         static GameObject s_LastMeasured;
 
         readonly Label m_Name;
-        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Fbx, m_Variant, m_VariantSettings;
+        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Fbx, m_Variant;
         readonly Toggle m_SdkSteps;
         readonly VisualElement m_Size, m_Stats, m_Bones;
         readonly Label m_Overall, m_BonesHeader;
@@ -45,11 +45,6 @@ namespace AviTools
             m_Variant = WideButton("Create Quest Compatible Variant", "Duplicates the avatar beside itself (on its left, the right side as you face it) as Name/Quest with Quest materials, textures and outlines. The PC avatar keeps its own.",
                 () => { if (AvatarSession.Avatar != null) { var q = QuestVariant.Create(AvatarSession.Avatar.gameObject); if (q != null) AvatarSession.SetAvatarFrom(q.transform); Schedule(); } });
             Add(m_Variant);
-            m_VariantSettings = WideButton("Quest Variant Settings…", "Outlines, texture quality and budget, the optional shared texture atlas, which materials keep more texture detail, and an estimate of separate textures against the atlas.",
-                QuestVariantSettings.Open);
-            m_VariantSettings.style.height = 20;
-            m_VariantSettings.style.marginTop = 2;
-            Add(m_VariantSettings);
             m_Blender = WideButton("Open in Blender", "Opens Blender with a new scene holding this avatar: meshes, armature, blend shapes and textures, set up with Blender materials. Clothing linked with VRCFury Armature Link sits on the avatar's own bones. Objects hidden in Unity stay hidden. Nothing in Unity changes.",
                 () => { if (AvatarSession.Avatar != null) BlenderBridge.Open(AvatarSession.Avatar.gameObject); });
             Add(m_Blender);
@@ -150,7 +145,6 @@ namespace AviTools
             m_Fbx.SetEnabled(avatar != null);
             m_Variant.SetEnabled(avatar != null);
             m_Variant.style.display = avatar != null && avatar.name.EndsWith("/Quest", StringComparison.OrdinalIgnoreCase) ? DisplayStyle.None : DisplayStyle.Flex;
-            m_VariantSettings.style.display = m_Variant.style.display;
             m_Measure.SetEnabled(avatar != null);
             m_Size.Clear();
             m_Stats.Clear();

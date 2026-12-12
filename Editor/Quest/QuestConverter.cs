@@ -16,7 +16,6 @@ namespace AviTools
         public bool outlines = true;
         public float outlineScale = 1f;
         public QuestTextures.Quality quality = QuestTextures.Quality.Balanced;
-        public QuestAtlas.Mode atlas = QuestAtlas.Mode.Off;
         public int maxSize = 2048;
         public float budgetMb = 8.5f;
 
@@ -27,7 +26,6 @@ namespace AviTools
             quality = (QuestTextures.Quality)EditorPrefs.GetInt(k_Prefix + "Quality", (int)QuestTextures.Quality.Balanced),
             maxSize = EditorPrefs.GetInt(k_Prefix + "MaxSize", 2048),
             budgetMb = EditorPrefs.GetFloat(k_Prefix + "BudgetMb", 8.5f),
-            atlas = (QuestAtlas.Mode)EditorPrefs.GetInt(k_Prefix + "Atlas", (int)QuestAtlas.Mode.Off),
         };
 
         public void Save()
@@ -37,7 +35,6 @@ namespace AviTools
             EditorPrefs.SetInt(k_Prefix + "Quality", (int)quality);
             EditorPrefs.SetInt(k_Prefix + "MaxSize", maxSize);
             EditorPrefs.SetFloat(k_Prefix + "BudgetMb", budgetMb);
-            EditorPrefs.SetInt(k_Prefix + "Atlas", (int)atlas);
         }
     }
 
@@ -45,7 +42,7 @@ namespace AviTools
     /// Turns the materials of a (duplicated) avatar into Quest ones: every material is copied into the variant's
     /// folder as VRChat Toon Standard with the Realistic Very Soft ramp, keeping its base texture, normal map and the
     /// emission exactly as it shows on PC, and its culling. Each PC material gets its own Quest material and its own
-    /// texture copies, unless the optional shared atlas (QuestAtlas) is on and wins. Outlines from the PC shaders are rebuilt as mesh outlines. Every Quest
+    /// texture copies (nothing is combined). Outlines from the PC shaders are rebuilt as mesh outlines. Every Quest
     /// texture copy gets Android settings sized by measured detail, then the least-detailed ones shrink first until
     /// the textures fit Quest's download limit. PC materials, textures and meshes are never changed.
     /// </summary>
@@ -59,6 +56,13 @@ namespace AviTools
         }
 
         const string k_ToonStandard = "VRChat/Mobile/Toon Standard";
+
+        sealed class Slot
+        {
+            public Renderer renderer;
+            public int index;
+            public Material material;
+        }
 
         public static Report Run(GameObject avatar, string folder, QuestOptions o)
         {
@@ -75,55 +79,51 @@ namespace AviTools
                 rep.notes.Add("The Realistic Very Soft shadow ramp wasn't found, so Toon Standard's default ramp is used. Pick it in the material's Shadow Ramp menu.");
 
             var renderers = new List<Renderer>();
+            foreach (var r in avatar.GetComponentsInChildren<Renderer>(true))
+                if ((r is SkinnedMeshRenderer || r is MeshRenderer) && MeshOf(r) != null) renderers.Add(r);
+
             var looks = new Dictionary<Material, MaterialLook>();
-            Collect(avatar, renderers, looks, rep.notes);
-
-            var texCache = new Dictionary<(Texture, QuestTextures.Role), Texture2D>();
-            var made = new List<Made>();
-
-            // ---- optional shared atlas: decided per culling mode, before any material is converted
-            QuestAtlas.Result atlas = null;
-            if (o.atlas != QuestAtlas.Mode.Off && looks.Count > 0)
+            var slots = new List<Slot>();
+            foreach (var r in renderers)
             {
-                atlas = QuestAtlas.Analyze(renderers, looks, o, Progress);
-                QuestAtlas.Build(atlas, avatar.name, shader, ramp, matDir, texDir,
-                    (mat, main, normal, emission, emissionScale, cull) =>
+                var mats = r.sharedMaterials;
+                int subCount = MeshOf(r).subMeshCount;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    if (i >= subCount)
                     {
-                        float g = Mathf.LinearToGammaSpace(emissionScale);
-                        Setup(mat, main, Color.white, Vector2.one, Vector2.zero, normal, 1f, Vector2.one, Vector2.zero,
-                            emission, emission != null && emissionScale > 0f ? new Color(g, g, g, 1f) : Color.black, Vector2.one, Vector2.zero, cull, ramp);
-                    },
-                    (tex, role, size) => made.Add(new Made { tex = tex, role = role, keepSize = size }), Progress);
-                rep.notes.AddRange(atlas.notes);
-                foreach (var g in atlas.groups) if (g.use) rep.materials++;
+                        rep.notes.Add($"{r.name}: extra material slot {i + 1} ({(mats[i] != null ? mats[i].name : "empty")}) draws the mesh twice, which Quest can't afford, so it was left off.");
+                        continue;
+                    }
+                    if (mats[i] == null) continue;
+                    if (!looks.ContainsKey(mats[i])) looks[mats[i]] = MaterialLook.Read(mats[i]);
+                    slots.Add(new Slot { renderer = r, index = i, material = mats[i] });
+                }
             }
 
-            // ---- one Quest material per PC material that isn't in an atlas
+            var texCache = new Dictionary<(Texture, QuestTextures.Role), Texture2D>();
+            var made = new List<(Texture2D tex, QuestTextures.Role role)>();
+
+            // ---- one Quest material per PC material
             var questMats = new Dictionary<Material, Material>();
             int n = 0;
             foreach (var kv in looks)
             {
                 n++;
-                var group = atlas?.GroupOf(kv.Key);
-                if (group != null) { questMats[kv.Key] = group.material; continue; }
                 Progress("Converting " + kv.Key.name, 0.1f + 0.3f * n / looks.Count);
-                questMats[kv.Key] = Convert(kv.Value, shader, ramp, matDir, texDir, texCache, made, rep, QuestAtlas.GetPriority(kv.Key));
+                questMats[kv.Key] = Convert(kv.Value, shader, ramp, matDir, texDir, texCache, made, rep);
                 rep.materials++;
             }
 
-            // ---- outlines share one palette material (or swatches in the atlas)
+            // ---- outlines share one palette material
             Material outlineMat = null;
             var palette = new List<Color>();
             if (o.outlines)
             {
                 foreach (var kv in looks)
                     if (kv.Value.outline && !palette.Contains(kv.Value.outlineColor)) palette.Add(kv.Value.outlineColor);
-                if (palette.Count > 0)
-                    outlineMat = atlas?.outlineGroup != null ? atlas.outlineGroup.material : OutlineMaterial(avatar.name, palette, shader, ramp, matDir, texDir);
+                if (palette.Count > 0) outlineMat = OutlineMaterial(avatar.name, palette, shader, ramp, matDir, texDir);
             }
-            Vector2 OutlineUV(Color c) => atlas?.outlineGroup != null
-                ? atlas.OutlineUV(c)
-                : new Vector2((palette.IndexOf(c) + 0.5f) / PaletteWidth(palette.Count), 0.5f);
             var masks = new Dictionary<Texture, (float[] px, int w, int h)>();
             var alphas = new Dictionary<Texture, (float[] px, int w, int h)>();
 
@@ -142,9 +142,8 @@ namespace AviTools
                     if (mats[i] == null) continue;
                     anyOutline |= outlineMat != null && looks[mats[i]].outline && mesh.GetTopology(i) == MeshTopology.Triangles;
                 }
-                bool anyAtlas = atlas != null && atlas.Touches(r);
 
-                if (!anyOutline && !anyAtlas)
+                if (!anyOutline)
                 {
                     var plain = new Material[Mathf.Min(mats.Length, subCount)];
                     for (int i = 0; i < plain.Length; i++) plain[i] = mats[i] != null ? questMats[mats[i]] : null;
@@ -153,12 +152,6 @@ namespace AviTools
                 }
 
                 var d = MeshData.Read(mesh);
-                if (d.uv[0] == null)
-                {
-                    d.uv[0] = new List<Vector4>(new Vector4[d.VertexCount]);
-                    d.uvDim[0] = 2;
-                }
-                var rawUV = new List<Vector4>(d.uv[0]);
 
                 // Outline triangles come from the original submeshes, before any are merged.
                 var parts = new List<OutlineBuilder.Part>();
@@ -172,7 +165,7 @@ namespace AviTools
                         {
                             tris = d.subs[i].ToArray(),
                             width = look.outlineWidth * Mathf.Max(0.01f, o.outlineScale),
-                            paletteUV = OutlineUV(look.outlineColor),
+                            paletteUV = new Vector2((palette.IndexOf(look.outlineColor) + 0.5f) / PaletteWidth(palette.Count), 0.5f),
                         };
                         if (look.outlineMask != null)
                         {
@@ -201,60 +194,23 @@ namespace AviTools
                         rep.outlined++;
                     }
 
-                List<int> hull = null;
-                if (parts.Count > 0) hull = OutlineBuilder.Append(d, r, parts, rawUV);
-
-                // Submeshes: atlased ones merge into one per atlas, the rest stay as they are.
-                var subs = new List<List<int>>();
-                var topo = new List<MeshTopology>();
                 var newMats = new List<Material>();
-                var groupSub = new Dictionary<QuestAtlas.Group, int>();
-                HashSet<int> keep = null;
-                var claimed = new Dictionary<int, int>();
-                var copies = new Dictionary<QuestAtlas.Group, Dictionary<long, int>>();
                 for (int i = 0; i < subCount; i++)
                 {
                     var m = i < mats.Length ? mats[i] : null;
-                    var group = atlas != null && i < mats.Length ? atlas.GroupOf(r, i) : null;
-                    if (group == null)
-                    {
-                        subs.Add(d.subs[i]);
-                        topo.Add(d.topo[i]);
-                        newMats.Add(m != null ? questMats[m] : null);
-                        continue;
-                    }
-                    if (keep == null)
-                    {
-                        // Vertices that a non-atlased submesh also uses must keep their own UVs.
-                        keep = new HashSet<int>();
-                        for (int j = 0; j < subCount; j++)
-                            if (atlas.GroupOf(r, j) == null || j >= mats.Length) keep.UnionWith(d.subs[j]);
-                    }
-                    if (!copies.TryGetValue(group, out var cp)) copies[group] = cp = new Dictionary<long, int>();
-                    var tris = QuestAtlas.Remap(atlas, d, r, i, rawUV, keep, claimed, cp);
-                    if (!groupSub.TryGetValue(group, out int gs))
-                    {
-                        gs = subs.Count;
-                        groupSub[group] = gs;
-                        subs.Add(new List<int>());
-                        topo.Add(MeshTopology.Triangles);
-                        newMats.Add(group.material);
-                    }
-                    subs[gs].AddRange(tris);
+                    newMats.Add(m != null ? questMats[m] : null);
                 }
-                if (hull != null && hull.Count > 0)
+
+                if (parts.Count > 0)
                 {
-                    var host = atlas?.outlineGroup;
-                    if (host != null && groupSub.TryGetValue(host, out int hs)) subs[hs].AddRange(hull);
-                    else
+                    var hull = OutlineBuilder.Append(d, r, parts, null);
+                    if (hull.Count > 0)
                     {
-                        subs.Add(hull);
-                        topo.Add(MeshTopology.Triangles);
+                        d.subs.Add(hull);
+                        d.topo.Add(MeshTopology.Triangles);
                         newMats.Add(outlineMat);
                     }
                 }
-                d.subs.Clear(); d.subs.AddRange(subs);
-                d.topo.Clear(); d.topo.AddRange(topo);
 
                 var built = d.Build(mesh.name + " (Quest)");
                 AssetDatabase.CreateAsset(built, AssetDatabase.GenerateUniqueAssetPath(meshDir + "/" + ProjectIO.Safe(r.name) + ".asset"));
@@ -265,13 +221,8 @@ namespace AviTools
             var plans = new List<QuestTextures.Plan>();
             for (int i = 0; i < made.Count; i++)
             {
-                var mk = made[i];
-                Progress("Measuring detail of " + mk.tex.name, 0.7f + 0.15f * i / Mathf.Max(1, made.Count));
-                var plan = QuestTextures.Measure(mk.tex, mk.role, o.quality, mk.keepSize > 0 ? Mathf.Max(o.maxSize, mk.keepSize) : o.maxSize);
-                // Atlas areas were already sized by measured detail: keep the atlas at its full size unless the budget needs it smaller.
-                if (mk.keepSize > 0) plan.pick = 0;
-                else QuestAtlas.ApplyPriority(plan, mk.priority);
-                plans.Add(plan);
+                Progress("Measuring detail of " + made[i].tex.name, 0.7f + 0.15f * i / Mathf.Max(1, made.Count));
+                plans.Add(QuestTextures.Measure(made[i].tex, made[i].role, o.quality, o.maxSize));
             }
             // Quest's download limit is 10 MB. ASTC barely compresses further, meshes and animations need the rest.
             long budget = (long)(o.budgetMb * 1024 * 1024) - AvatarStats.MeshBytes(avatar.transform) / 2;
@@ -294,37 +245,6 @@ namespace AviTools
             return rep;
         }
 
-        /// <summary>A Quest texture made for the variant, and how its Android size is picked.</summary>
-        sealed class Made
-        {
-            public Texture2D tex;
-            public QuestTextures.Role role;
-            public QuestAtlas.Priority priority = QuestAtlas.Priority.Normal;
-            public int keepSize;   // > 0: an atlas, kept at this size unless the budget needs it smaller
-        }
-
-        /// <summary>Every mesh renderer of the avatar and the look of every material it draws with.</summary>
-        public static void Collect(GameObject avatar, List<Renderer> renderers, Dictionary<Material, MaterialLook> looks, List<string> notes)
-        {
-            foreach (var r in avatar.GetComponentsInChildren<Renderer>(true))
-                if ((r is SkinnedMeshRenderer || r is MeshRenderer) && MeshOf(r) != null) renderers.Add(r);
-
-            foreach (var r in renderers)
-            {
-                var mats = r.sharedMaterials;
-                int subCount = MeshOf(r).subMeshCount;
-                for (int i = 0; i < mats.Length; i++)
-                {
-                    if (i >= subCount)
-                    {
-                        notes?.Add($"{r.name}: extra material slot {i + 1} ({(mats[i] != null ? mats[i].name : "empty")}) draws the mesh twice, which Quest can't afford, so it was left off.");
-                        continue;
-                    }
-                    if (mats[i] == null) continue;
-                    if (!looks.ContainsKey(mats[i])) looks[mats[i]] = MaterialLook.Read(mats[i]);
-                }
-            }
-        }
         static void Progress(string what, float p) => EditorUtility.DisplayProgressBar("Create Quest Variant", what, p);
 
         static Mesh MeshOf(Renderer r)
@@ -358,18 +278,14 @@ namespace AviTools
         // ------------------------------------------------------------------ single materials
 
         static Material Convert(MaterialLook l, Shader shader, Texture ramp, string matDir, string texDir,
-            Dictionary<(Texture, QuestTextures.Role), Texture2D> cache, List<Made> made, Report rep, QuestAtlas.Priority priority)
+            Dictionary<(Texture, QuestTextures.Role), Texture2D> cache, List<(Texture2D, QuestTextures.Role)> made, Report rep)
         {
             Texture2D Track(Texture src, QuestTextures.Role role)
             {
                 if (src == null) return null;
                 bool fresh = !cache.ContainsKey((src, role));
                 var t = QuestTextures.Copy(src, role, texDir, cache);
-                if (t == null) return null;
-                if (fresh) made.Add(new Made { tex = t, role = role, priority = priority });
-                else
-                    foreach (var mk in made)
-                        if (mk.tex == t && priority > mk.priority) mk.priority = priority;   // shared texture: the highest priority wins
+                if (fresh && t != null) made.Add((t, role));
                 return t;
             }
 
@@ -383,10 +299,29 @@ namespace AviTools
                 if (l.emissionMask == null) emission = Track(l.emissionTex, QuestTextures.Role.Emission);
                 else
                 {
-                    var t = BakeEmission(l);
+                    // Bake map x mask into one texture, in the emission map's UV space.
+                    int w = Mathf.Max(64, l.emissionTex.width), h = Mathf.Max(64, l.emissionTex.height);
+                    var m = QuestTextures.BakeMaterial;
+                    m.SetTexture("_MainTex", l.emissionTex);
+                    m.SetVector("_ST", new Vector4(1, 1, 0, 0));
+                    m.SetTexture("_MaskTex", l.emissionMask);
+                    float ax = l.emissionMaskScale.x / (Mathf.Abs(eScale.x) > 1e-5f ? eScale.x : 1f);
+                    float ay = l.emissionMaskScale.y / (Mathf.Abs(eScale.y) > 1e-5f ? eScale.y : 1f);
+                    m.SetVector("_MaskST", new Vector4(ax, ay, l.emissionMaskOffset.x - eOffset.x * ax, l.emissionMaskOffset.y - eOffset.y * ay));
+                    m.SetColor("_Color", Color.white);
+                    m.SetVector("_Pad", new Vector4(0, 0, 1, 1));
+                    var prev = RenderTexture.active;
+                    var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                    Graphics.Blit(l.emissionTex, rt, m, 0);
+                    RenderTexture.active = rt;
+                    var t = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
+                    t.ReadPixels(new Rect(0, 0, w, h), 0, 0, false);
+                    t.Apply(false);
+                    RenderTexture.active = prev;
+                    RenderTexture.ReleaseTemporary(rt);
                     emission = QuestTextures.SavePng(t, texDir, l.material.name + " Emission", QuestTextures.Role.Emission);
                     Object.DestroyImmediate(t);
-                    made.Add(new Made { tex = emission, role = QuestTextures.Role.Emission, priority = priority });
+                    made.Add((emission, QuestTextures.Role.Emission));
                 }
             }
             if (l.cutout || l.transparent)
@@ -401,33 +336,8 @@ namespace AviTools
             return mat;
         }
 
-        /// <summary>The emission map times its mask, in the emission map's UV space, as a readable texture in memory (the caller destroys it).</summary>
-        internal static Texture2D BakeEmission(MaterialLook l)
-        {
-            Vector2 eScale = l.emissionScale, eOffset = l.emissionOffset;
-            int w = Mathf.Max(64, l.emissionTex.width), h = Mathf.Max(64, l.emissionTex.height);
-            var m = QuestTextures.BakeMaterial;
-            m.SetTexture("_MainTex", l.emissionTex);
-            m.SetVector("_ST", new Vector4(1, 1, 0, 0));
-            m.SetTexture("_MaskTex", l.emissionMask);
-            float ax = l.emissionMaskScale.x / (Mathf.Abs(eScale.x) > 1e-5f ? eScale.x : 1f);
-            float ay = l.emissionMaskScale.y / (Mathf.Abs(eScale.y) > 1e-5f ? eScale.y : 1f);
-            m.SetVector("_MaskST", new Vector4(ax, ay, l.emissionMaskOffset.x - eOffset.x * ax, l.emissionMaskOffset.y - eOffset.y * ay));
-            m.SetColor("_Color", Color.white);
-            m.SetVector("_Pad", new Vector4(0, 0, 1, 1));
-            var prev = RenderTexture.active;
-            var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-            Graphics.Blit(l.emissionTex, rt, m, 0);
-            RenderTexture.active = rt;
-            var t = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
-            t.ReadPixels(new Rect(0, 0, w, h), 0, 0, false);
-            t.Apply(false);
-            RenderTexture.active = prev;
-            RenderTexture.ReleaseTemporary(rt);
-            return t;
-        }
         /// <summary>Fills a Toon Standard material. Every value is set explicitly, so nothing is left at a default that changes the look (a black emission color hiding the map, or a white one with no map lighting up the whole avatar).</summary>
-        internal static void Setup(Material m, Texture main, Color color, Vector2 mainScale, Vector2 mainOffset,
+        static void Setup(Material m, Texture main, Color color, Vector2 mainScale, Vector2 mainOffset,
             Texture normal, float normalScale, Vector2 nScale, Vector2 nOffset,
             Texture emission, Color emissionColor, Vector2 eScale, Vector2 eOffset, int cull, Texture ramp)
         {
