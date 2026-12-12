@@ -491,7 +491,46 @@ namespace AviTools
                 any |= loose[v];
                 anyAttached |= !loose[v];
             }
-            if (!any || !anyAttached) return;
+            if (!anyAttached) return;
+
+            // Only the main piece that hugs the body counts as attached. A few vertices of a flap that happen to brush
+            // the body (a leaf resting on the shoulder) would otherwise pin that bit of the flap to the arm and bend it.
+            var part = new int[n];
+            for (int v = 0; v < n; v++) part[v] = -1;
+            var sizes = new List<int>();
+            var walk = new Stack<int>();
+            for (int v0 = 0; v0 < n; v0++)
+            {
+                if (loose[v0] || part[v0] >= 0) continue;
+                int id = sizes.Count, size = 0;
+                part[v0] = id; walk.Push(v0);
+                while (walk.Count > 0)
+                {
+                    int v = walk.Pop(); size++;
+                    foreach (int u in adjacency[v])
+                        if (!loose[u] && part[u] < 0) { part[u] = id; walk.Push(u); }
+                }
+                sizes.Add(size);
+            }
+            // Per connected piece of the mesh, so separate pieces (two gloves in one mesh) each keep their own.
+            var island = new int[n];
+            for (int v = 0; v < n; v++) island[v] = -1;
+            int islands = 0;
+            for (int v0 = 0; v0 < n; v0++)
+            {
+                if (island[v0] >= 0) continue;
+                island[v0] = islands; walk.Push(v0);
+                while (walk.Count > 0)
+                    foreach (int u in adjacency[walk.Pop()])
+                        if (island[u] < 0) { island[u] = islands; walk.Push(u); }
+                islands++;
+            }
+            var biggest = new int[islands];
+            for (int v = 0; v < n; v++)
+                if (!loose[v]) biggest[island[v]] = Math.Max(biggest[island[v]], sizes[part[v]]);
+            for (int v = 0; v < n; v++)
+                if (!loose[v] && sizes[part[v]] < biggest[island[v]] * 0.25f) { loose[v] = true; any = true; }
+            if (!any) return;
 
             var seen = new bool[n];
             var region = new List<int>();
