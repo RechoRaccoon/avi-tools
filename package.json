@@ -1,8 +1,8 @@
 {
   "name": "com.rechoraccoon.avi-tools",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "displayName": "Avi Tools",
-  "description": "Scene view tools for VRChat avatar creators: paint straight onto the avatar with layers, fill parts, select linked polygons to mask painting, pose the armature with blendshapes, make Quest compatible variants with matching outlines, check upload size and Quest limits, open the avatar in Blender, and export it as an FBX with linked clothing on the avatar's bones.",
+  "description": "Scene view tools for VRChat avatar creators: paint straight onto the avatar with layers, fill parts, select linked polygons to mask painting, pose the armature with blendshapes, weight paint clothing from the body in one click, make Quest compatible variants with matching outlines, check upload size and Quest limits, open the avatar in Blender, and export it as an FBX with linked clothing on the avatar's bones.",
   "unity": "2022.3",
   "author": {
     "name": "RechoRaccoon",

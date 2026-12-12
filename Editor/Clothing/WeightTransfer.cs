@@ -1,0 +1,639 @@
+using System;
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
+
+namespace AviTools
+{
+    /// <summary>
+    /// Hierarchy right-click > Weight Paint From Body: skins a piece of clothing (a scarf, a shirt, a hat) to the
+    /// avatar by copying the skin weights of the nearest body surface onto every vertex, so it bends with the body
+    /// exactly where the body bends. Works on plain meshes (they become skinned meshes) and on skinned ones (their old
+    /// weights are replaced). Only the avatar's body meshes are copied from, never hair, ears or other accessories, so
+    /// nothing gets pulled along by bones that don't belong. One undo step.
+    /// </summary>
+    static class WeightTransfer
+    {
+        const string k_Menu = "GameObject/Weight Paint From Body";
+        const string k_Title = "Weight Paint From Body";
+        const string k_Folder = "Assets/Avi Tools/Weighted Clothing";
+        const int k_MaxInfluences = 4;
+        const int k_SmoothPasses = 2;
+        const float k_MinWeight = 0.02f;
+
+        [MenuItem(k_Menu, false, 1)]
+        static void Menu(MenuCommand cmd)
+        {
+            // A context-menu command runs once per selected object: only act once, on all of them.
+            if (cmd.context != null && Selection.gameObjects.Length > 1 && cmd.context != Selection.activeGameObject) return;
+            var targets = new List<GameObject>();
+            foreach (var go in Selection.gameObjects)
+                if (CanRun(go)) targets.Add(go);
+            if (targets.Count == 0 && cmd.context is GameObject c && CanRun(c)) targets.Add(c);
+            Run(targets);
+        }
+
+        [MenuItem(k_Menu, true)]
+        static bool MenuValid()
+        {
+            foreach (var go in Selection.gameObjects)
+                if (CanRun(go)) return true;
+            return false;
+        }
+
+        static Mesh MeshOf(GameObject go)
+        {
+            if (go.TryGetComponent(out SkinnedMeshRenderer smr)) return smr.sharedMesh;
+            if (go.TryGetComponent(out MeshRenderer _) && go.TryGetComponent(out MeshFilter mf)) return mf.sharedMesh;
+            return null;
+        }
+
+        static bool CanRun(GameObject go) =>
+            go != null && !EditorUtility.IsPersistent(go) && !Application.isPlaying && MeshOf(go) != null;
+
+        public static void Run(List<GameObject> targets)
+        {
+            if (targets.Count == 0) return;
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName(k_Title);
+            int group = Undo.GetCurrentGroup();
+            var problems = new List<string>();
+            var done = new List<string>();
+            try
+            {
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    EditorUtility.DisplayProgressBar(k_Title, targets[i].name, (float)i / targets.Count);
+                    try
+                    {
+                        string problem = Transfer(targets[i], targets);
+                        if (problem != null) problems.Add(targets[i].name + ": " + problem);
+                        else done.Add(targets[i].name);
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.LogException(e);
+                        problems.Add(targets[i].name + ": " + e.Message);
+                    }
+                }
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+                Undo.CollapseUndoOperations(group);
+                AvatarSession.MarkDirty();
+            }
+
+            if (done.Count > 0)
+            {
+                string msg = "Weight painted " + string.Join(", ", done) + " from the body";
+                Debug.Log("Avi Tools: " + msg + ".");
+                SceneView.lastActiveSceneView?.ShowNotification(new GUIContent(msg), 2.5);
+            }
+            if (problems.Count > 0)
+                EditorUtility.DisplayDialog(k_Title, string.Join("\n\n", problems), "OK");
+        }
+
+        // ------------------------------------------------------------------ the transfer
+
+        struct Source
+        {
+            public SkinnedMeshRenderer smr;
+            public Transform[] bones;   // resolved through Armature Links
+            public float humanoid;      // share of the weight on humanoid bones
+        }
+
+        /// <summary>Weights one clothing object. Returns why it couldn't, or null when it worked.</summary>
+        static string Transfer(GameObject go, List<GameObject> skip)
+        {
+            var avatar = FindAvatar(go.transform, skip, out bool outside);
+            if (avatar == null) return "no avatar found. Put the clothing inside the avatar in the Hierarchy and try again.";
+
+            var sources = BodySources(avatar, skip);
+            if (sources.Count == 0) return "the avatar has no visible skinned body mesh to copy weights from.";
+
+            if (outside)
+            {
+                // The weights point at the avatar's bones, so the clothing has to live inside the avatar to upload with it.
+                Undo.SetTransformParent(go.transform, avatar, k_Title);
+            }
+
+            // ---- the body surface in its current pose, with each vertex's weights on avatar bones
+            var bones = new List<Transform>();
+            var boneIndex = new Dictionary<Transform, int>();
+            var srcPos = new List<Vector3>();
+            var srcW = new List<(int b0, int b1, int b2, int b3, float w0, float w1, float w2, float w3)>();
+            var srcTris = new List<int>();
+            foreach (var s in sources)
+            {
+                var mesh = s.smr.sharedMesh;
+                using (var am = new AvatarMesh(s.smr, mesh))
+                {
+                    am.Refresh(true);
+                    var wv = am.WorldVertices;
+                    var bw = mesh.boneWeights;
+                    if (bw.Length != wv.Length) continue;
+                    int baseV = srcPos.Count;
+                    int Bone(int i, float w)
+                    {
+                        if (w <= 0f || i < 0 || i >= s.bones.Length || s.bones[i] == null) return -1;
+                        var t = s.bones[i];
+                        if (!boneIndex.TryGetValue(t, out int id)) { id = bones.Count; bones.Add(t); boneIndex[t] = id; }
+                        return id;
+                    }
+                    for (int v = 0; v < wv.Length; v++)
+                    {
+                        var w = bw[v];
+                        srcPos.Add(wv[v]);
+                        srcW.Add((Bone(w.boneIndex0, w.weight0), Bone(w.boneIndex1, w.weight1), Bone(w.boneIndex2, w.weight2), Bone(w.boneIndex3, w.weight3),
+                            w.weight0, w.weight1, w.weight2, w.weight3));
+                    }
+                    var tris = am.Triangles;
+                    for (int i = 0; i < tris.Length; i++) srcTris.Add(baseV + tris[i]);
+                }
+            }
+            if (srcTris.Count == 0 || bones.Count == 0) return "the avatar's body mesh has no skin weights to copy.";
+
+            // ---- the clothing as it looks now (blendshapes at zero, so their deltas can be rebuilt on top)
+            var renderer = go.GetComponent<Renderer>();
+            var clothSmr = renderer as SkinnedMeshRenderer;
+            var clothMesh = MeshOf(go);
+            int shapeCount = clothSmr != null ? clothMesh.blendShapeCount : 0;
+            var savedShapes = new float[shapeCount];
+            for (int i = 0; i < shapeCount; i++) { savedShapes[i] = clothSmr.GetBlendShapeWeight(i); clothSmr.SetBlendShapeWeight(i, 0f); }
+
+            Mesh built;
+            Transform[] usedBones;
+            Vector3[] clothWorld;
+            try
+            {
+                using (var cloth = new AvatarMesh(renderer, clothMesh))
+                {
+                    cloth.Refresh(true);
+                    clothWorld = cloth.WorldVertices;
+                    int n = clothWorld.Length;
+                    if (n == 0) return "the mesh has no vertices.";
+
+                    // Vertices on a UV or hard-edge seam sit on top of each other: they get one shared weight so seams never tear.
+                    var weld = Weld(clothWorld, out int welded, out var weldPos);
+                    var adjacency = Adjacency(cloth.Triangles, weld, welded);
+
+                    // ---- nearest body point for every clothing vertex, its weights blended across the body triangle
+                    int B = bones.Count;
+                    var dense = new float[welded * B];
+                    var grid = new TriangleGrid(srcPos, srcTris);
+                    for (int v = 0; v < welded; v++)
+                    {
+                        if ((v & 255) == 0) EditorUtility.DisplayProgressBar(k_Title, go.name + ": reading the body", (float)v / welded);
+                        if (!grid.Nearest(weldPos[v], out int tri, out var bary)) continue;
+                        for (int k = 0; k < 3; k++)
+                        {
+                            float f = bary[k];
+                            if (f <= 0f) continue;
+                            var w = srcW[srcTris[tri * 3 + k]];
+                            int o = v * B;
+                            if (w.b0 >= 0) dense[o + w.b0] += f * w.w0;
+                            if (w.b1 >= 0) dense[o + w.b1] += f * w.w1;
+                            if (w.b2 >= 0) dense[o + w.b2] += f * w.w2;
+                            if (w.b3 >= 0) dense[o + w.b3] += f * w.w3;
+                        }
+                    }
+
+                    // ---- a light blend with neighbours, so a fold that jumps between two body parts doesn't crease
+                    var next = new float[dense.Length];
+                    for (int pass = 0; pass < k_SmoothPasses; pass++)
+                    {
+                        for (int v = 0; v < welded; v++)
+                        {
+                            int o = v * B;
+                            var nb = adjacency[v];
+                            if (nb.Count == 0) { Array.Copy(dense, o, next, o, B); continue; }
+                            float inv = 0.5f / nb.Count;
+                            for (int b = 0; b < B; b++)
+                            {
+                                float sum = 0f;
+                                foreach (int u in nb) sum += dense[u * B + b];
+                                next[o + b] = dense[o + b] * 0.5f + sum * inv;
+                            }
+                        }
+                        (dense, next) = (next, dense);
+                    }
+
+                    // ---- strongest four bones per vertex, normalized; only the bones actually used go on the renderer
+                    var weights = new BoneWeight[welded];
+                    var used = new Dictionary<int, int>();
+                    var order = new List<Transform>();
+                    var top = new int[k_MaxInfluences];
+                    var topW = new float[k_MaxInfluences];
+                    for (int v = 0; v < welded; v++)
+                    {
+                        int o = v * B;
+                        for (int k = 0; k < k_MaxInfluences; k++) { top[k] = -1; topW[k] = 0f; }
+                        for (int b = 0; b < B; b++)
+                        {
+                            float w = dense[o + b];
+                            if (w <= topW[k_MaxInfluences - 1]) continue;
+                            int k = k_MaxInfluences - 1;
+                            while (k > 0 && w > topW[k - 1]) { top[k] = top[k - 1]; topW[k] = topW[k - 1]; k--; }
+                            top[k] = b; topW[k] = w;
+                        }
+                        float total = 0f;
+                        for (int k = 0; k < k_MaxInfluences; k++) total += topW[k];
+                        for (int k = 0; k < k_MaxInfluences; k++)
+                            if (top[k] < 0 || topW[k] < k_MinWeight * total) { top[k] = -1; topW[k] = 0f; }
+                        total = 0f;
+                        for (int k = 0; k < k_MaxInfluences; k++) total += topW[k];
+                        if (total <= 0f) { top[0] = 0; topW[0] = 1f; total = 1f; }   // nothing found: ride the first bone
+                        int Slot(int k)
+                        {
+                            if (top[k] < 0) return 0;
+                            if (!used.TryGetValue(top[k], out int id)) { id = order.Count; order.Add(bones[top[k]]); used[top[k]] = id; }
+                            return id;
+                        }
+                        weights[v] = new BoneWeight
+                        {
+                            boneIndex0 = Slot(0), weight0 = topW[0] / total,
+                            boneIndex1 = Slot(1), weight1 = topW[1] / total,
+                            boneIndex2 = Slot(2), weight2 = topW[2] / total,
+                            boneIndex3 = Slot(3), weight3 = topW[3] / total,
+                        };
+                    }
+                    usedBones = order.ToArray();
+
+                    built = Build(go.transform, clothMesh, cloth, clothSmr, weld, weights, usedBones);
+                }
+            }
+            finally
+            {
+                for (int i = 0; i < shapeCount; i++) clothSmr.SetBlendShapeWeight(i, savedShapes[i]);
+            }
+
+            // ---- save the mesh and put it on a skinned renderer
+            string folder = ProjectIO.EnsureFolder(k_Folder);
+            AssetDatabase.CreateAsset(built, AssetDatabase.GenerateUniqueAssetPath(folder + "/" + ProjectIO.Safe(go.name) + ".asset"));
+
+            var animator = avatar.GetComponent<Animator>();
+            Transform rootBone = animator != null && animator.isHuman ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
+            if (rootBone == null) rootBone = sources[0].smr.rootBone != null ? sources[0].smr.rootBone : avatar;
+
+            var smr = clothSmr;
+            if (smr == null)
+            {
+                var mr = (MeshRenderer)renderer;
+                var mats = mr.sharedMaterials;
+                var shadows = mr.shadowCastingMode;
+                bool receive = mr.receiveShadows;
+                var probes = mr.lightProbeUsage;
+                var anchor = mr.probeAnchor;
+                bool enabled = mr.enabled;
+                Undo.DestroyObjectImmediate(mr);
+                if (go.TryGetComponent(out MeshFilter mf)) Undo.DestroyObjectImmediate(mf);
+                smr = Undo.AddComponent<SkinnedMeshRenderer>(go);
+                smr.sharedMaterials = mats;
+                smr.shadowCastingMode = shadows;
+                smr.receiveShadows = receive;
+                smr.lightProbeUsage = probes;
+                smr.probeAnchor = anchor;
+                smr.enabled = enabled;
+            }
+            else Undo.RecordObject(smr, k_Title);
+
+            smr.sharedMesh = built;
+            smr.bones = usedBones;
+            smr.rootBone = rootBone;
+            for (int i = 0; i < shapeCount && i < built.blendShapeCount; i++) smr.SetBlendShapeWeight(i, savedShapes[i]);
+            var toRoot = rootBone.worldToLocalMatrix;
+            var bounds = new Bounds(toRoot.MultiplyPoint3x4(clothWorld[0]), Vector3.zero);
+            foreach (var p in clothWorld) bounds.Encapsulate(toRoot.MultiplyPoint3x4(p));
+            bounds.Expand(bounds.size.magnitude * 0.1f);
+            smr.localBounds = bounds;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(smr);
+            return null;
+        }
+
+        /// <summary>
+        /// The avatar the clothing belongs to: the one it sits in, or (when it sits outside every avatar) the avatar
+        /// picked in the Avi tools, or the only avatar in the scene.
+        /// </summary>
+        static Transform FindAvatar(Transform t, List<GameObject> skip, out bool outside)
+        {
+            outside = false;
+            var root = AvatarSession.FindAvatarRoot(t);
+            if (root != t && BodySources(root, skip).Count > 0) return root;
+
+            outside = true;
+            var picked = AvatarSession.Avatar;
+            if (picked != null && !t.IsChildOf(picked)) return picked;
+            Transform only = null;
+            foreach (var animator in Object.FindObjectsOfType<Animator>())
+            {
+                var r = AvatarSession.FindAvatarRoot(animator.transform);
+                if (r == only || t.IsChildOf(r)) continue;
+                if (only != null) return null;
+                only = r;
+            }
+            return only;
+        }
+
+        /// <summary>
+        /// The visible skinned meshes of the avatar that are mostly weighted to humanoid bones: the body (and head, if
+        /// it's a separate mesh, and clothing worn under this one). Hair, ears, tails and props, which ride their own
+        /// bones, are left out.
+        /// </summary>
+        static List<Source> BodySources(Transform avatar, List<GameObject> skip)
+        {
+            var humanoid = new HashSet<Transform>();
+            var animator = avatar.GetComponent<Animator>();
+            if (animator != null && animator.isHuman)
+                for (var hb = HumanBodyBones.Hips; hb < HumanBodyBones.LastBone; hb++)
+                {
+                    var b = animator.GetBoneTransform(hb);
+                    if (b != null) humanoid.Add(b);
+                }
+            var links = ArmatureLinks.Find(avatar.gameObject);
+
+            var all = new List<Source>();
+            foreach (var smr in avatar.GetComponentsInChildren<SkinnedMeshRenderer>(false))
+            {
+                if (!smr.enabled || smr.sharedMesh == null || smr.bones.Length == 0) continue;
+                bool skipped = false;
+                foreach (var s in skip) if (s != null && smr.transform.IsChildOf(s.transform)) skipped = true;
+                if (skipped) continue;
+                var bw = smr.sharedMesh.boneWeights;
+                if (bw.Length == 0) continue;
+
+                var raw = smr.bones;
+                var resolved = new Transform[raw.Length];
+                var isHuman = new bool[raw.Length];
+                for (int i = 0; i < raw.Length; i++)
+                {
+                    resolved[i] = raw[i] != null ? links.Resolve(raw[i]) : null;
+                    isHuman[i] = resolved[i] != null && humanoid.Contains(resolved[i]);
+                }
+                double on = 0, total = 0;
+                foreach (var w in bw)
+                {
+                    void Add(int i, float f) { total += f; if (i >= 0 && i < isHuman.Length && isHuman[i]) on += f; }
+                    Add(w.boneIndex0, w.weight0); Add(w.boneIndex1, w.weight1); Add(w.boneIndex2, w.weight2); Add(w.boneIndex3, w.weight3);
+                }
+                all.Add(new Source { smr = smr, bones = resolved, humanoid = total > 0 ? (float)(on / total) : 0f });
+            }
+            if (humanoid.Count == 0) return all;   // not a humanoid avatar: every skinned mesh counts
+
+            var body = all.FindAll(s => s.humanoid >= 0.5f);
+            if (body.Count == 0 && all.Count > 0)
+            {
+                var best = all[0];
+                foreach (var s in all) if (s.humanoid > best.humanoid) best = s;
+                if (best.humanoid > 0f) body.Add(best);
+            }
+            return body;
+        }
+
+        // ------------------------------------------------------------------ mesh building
+
+        static Mesh Build(Transform t, Mesh source, AvatarMesh cloth, SkinnedMeshRenderer clothSmr, int[] weld, BoneWeight[] welded, Transform[] bones)
+        {
+            var mesh = Object.Instantiate(source);
+            mesh.name = source.name + " (weighted)";
+            int n = source.vertexCount;
+
+            var weights = new BoneWeight[n];
+            for (int i = 0; i < n; i++) weights[i] = welded[weld[i]];
+
+            if (clothSmr != null)
+            {
+                // A skinned mesh's vertices were in its old bind pose: store them as they look now, in the object's own space.
+                var toLocal = t.worldToLocalMatrix * cloth.Matrix;
+                var baked = cloth.Baked;
+                var pos = baked.vertices;
+                var nrm = baked.normals;
+                var tan = baked.tangents;
+                for (int i = 0; i < pos.Length; i++) pos[i] = toLocal.MultiplyPoint3x4(pos[i]);
+                for (int i = 0; i < nrm.Length; i++) nrm[i] = toLocal.MultiplyVector(nrm[i]).normalized;
+                for (int i = 0; i < tan.Length; i++)
+                {
+                    var d = toLocal.MultiplyVector(tan[i]).normalized;
+                    tan[i] = new Vector4(d.x, d.y, d.z, tan[i].w);
+                }
+                mesh.vertices = pos;
+                if (nrm.Length == n) mesh.normals = nrm;
+                if (tan.Length == n) mesh.tangents = tan;
+
+                // Blendshapes: each frame baked on its own and stored as the difference, in the same space.
+                int shapes = source.blendShapeCount;
+                if (shapes > 0)
+                {
+                    mesh.ClearBlendShapes();
+                    var tmp = new Mesh { hideFlags = HideFlags.HideAndDontSave };
+                    try
+                    {
+                        for (int s = 0; s < shapes; s++)
+                        {
+                            string name = source.GetBlendShapeName(s);
+                            for (int f = 0, frames = source.GetBlendShapeFrameCount(s); f < frames; f++)
+                            {
+                                float fw = source.GetBlendShapeFrameWeight(s, f);
+                                clothSmr.SetBlendShapeWeight(s, fw);
+                                clothSmr.BakeMesh(tmp, true);
+                                clothSmr.SetBlendShapeWeight(s, 0f);
+                                var sp = tmp.vertices;
+                                var sn = tmp.normals;
+                                var dv = new Vector3[n];
+                                var dn = sn.Length == n && nrm.Length == n ? new Vector3[n] : null;
+                                for (int i = 0; i < n; i++)
+                                {
+                                    dv[i] = toLocal.MultiplyPoint3x4(sp[i]) - pos[i];
+                                    if (dn != null) dn[i] = toLocal.MultiplyVector(sn[i]).normalized - nrm[i];
+                                }
+                                mesh.AddBlendShapeFrame(name, fw, dv, dn, null);
+                            }
+                        }
+                    }
+                    finally { Object.DestroyImmediate(tmp); }
+                }
+            }
+
+            mesh.boneWeights = weights;
+            var bind = new Matrix4x4[bones.Length];
+            var meshToWorld = t.localToWorldMatrix;
+            for (int i = 0; i < bones.Length; i++) bind[i] = bones[i].worldToLocalMatrix * meshToWorld;
+            mesh.bindposes = bind;
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        /// <summary>Gives vertices at the same spot one shared id.</summary>
+        static int[] Weld(Vector3[] pos, out int count, out List<Vector3> weldPos)
+        {
+            var map = new int[pos.Length];
+            var seen = new Dictionary<Vector3Int, int>();
+            weldPos = new List<Vector3>();
+            const float q = 1e5f;   // 0.01 mm
+            for (int i = 0; i < pos.Length; i++)
+            {
+                var p = pos[i];
+                var key = new Vector3Int(Mathf.RoundToInt(p.x * q), Mathf.RoundToInt(p.y * q), Mathf.RoundToInt(p.z * q));
+                if (!seen.TryGetValue(key, out int id)) { id = weldPos.Count; weldPos.Add(p); seen[key] = id; }
+                map[i] = id;
+            }
+            count = weldPos.Count;
+            return map;
+        }
+
+        static List<int>[] Adjacency(int[] tris, int[] weld, int count)
+        {
+            var sets = new HashSet<int>[count];
+            for (int i = 0; i < count; i++) sets[i] = new HashSet<int>();
+            for (int i = 0; i + 2 < tris.Length; i += 3)
+            {
+                int a = weld[tris[i]], b = weld[tris[i + 1]], c = weld[tris[i + 2]];
+                if (a != b) { sets[a].Add(b); sets[b].Add(a); }
+                if (b != c) { sets[b].Add(c); sets[c].Add(b); }
+                if (a != c) { sets[a].Add(c); sets[c].Add(a); }
+            }
+            var lists = new List<int>[count];
+            for (int i = 0; i < count; i++) lists[i] = new List<int>(sets[i]);
+            return lists;
+        }
+
+        // ------------------------------------------------------------------ nearest point on the body
+
+        /// <summary>Triangles bucketed in a uniform grid, searched in growing shells around the query point.</summary>
+        sealed class TriangleGrid
+        {
+            readonly List<Vector3> m_Pos;
+            readonly List<int> m_Tris;
+            readonly Dictionary<long, List<int>> m_Cells = new Dictionary<long, List<int>>();
+            readonly Vector3 m_Min;
+            readonly float m_Size;
+            readonly Vector3Int m_Dims;
+            readonly int[] m_Stamp;
+            int m_Query;
+
+            public TriangleGrid(List<Vector3> pos, List<int> tris)
+            {
+                m_Pos = pos;
+                m_Tris = tris;
+                int triCount = tris.Count / 3;
+                m_Stamp = new int[triCount];
+
+                var bounds = new Bounds(pos[tris[0]], Vector3.zero);
+                double edges = 0;
+                for (int i = 0; i < tris.Count; i += 3)
+                {
+                    var a = pos[tris[i]]; var b = pos[tris[i + 1]]; var c = pos[tris[i + 2]];
+                    bounds.Encapsulate(a); bounds.Encapsulate(b); bounds.Encapsulate(c);
+                    edges += (a - b).magnitude + (b - c).magnitude + (c - a).magnitude;
+                }
+                float avgEdge = (float)(edges / Math.Max(1, tris.Count));
+                float diag = bounds.size.magnitude;
+                m_Size = Mathf.Max(avgEdge * 2f, diag / 256f, 1e-4f);
+                m_Min = bounds.min;
+                var size = bounds.size;
+                m_Dims = new Vector3Int(Mathf.FloorToInt(size.x / m_Size) + 1, Mathf.FloorToInt(size.y / m_Size) + 1, Mathf.FloorToInt(size.z / m_Size) + 1);
+
+                for (int t = 0; t < triCount; t++)
+                {
+                    var a = pos[tris[t * 3]]; var b = pos[tris[t * 3 + 1]]; var c = pos[tris[t * 3 + 2]];
+                    var lo = Cell(Vector3.Min(a, Vector3.Min(b, c)));
+                    var hi = Cell(Vector3.Max(a, Vector3.Max(b, c)));
+                    for (int x = lo.x; x <= hi.x; x++)
+                        for (int y = lo.y; y <= hi.y; y++)
+                            for (int z = lo.z; z <= hi.z; z++)
+                            {
+                                long key = Key(x, y, z);
+                                if (!m_Cells.TryGetValue(key, out var list)) m_Cells[key] = list = new List<int>();
+                                list.Add(t);
+                            }
+                }
+            }
+
+            Vector3Int Cell(Vector3 p) => new Vector3Int(
+                Mathf.FloorToInt((p.x - m_Min.x) / m_Size), Mathf.FloorToInt((p.y - m_Min.y) / m_Size), Mathf.FloorToInt((p.z - m_Min.z) / m_Size));
+
+            static long Key(int x, int y, int z) => ((long)x << 42) | ((long)y << 21) | (long)z;
+
+            public bool Nearest(Vector3 p, out int bestTri, out Vector3 bestBary)
+            {
+                bestTri = -1;
+                bestBary = default;
+                float best = float.MaxValue;
+                m_Query++;
+                var c = Cell(p);
+                // Shells that lie wholly outside the grid hold nothing: start at the first one that reaches it.
+                int outside = Mathf.Max(0, Mathf.Max(-c.x, c.x - (m_Dims.x - 1)), Mathf.Max(Mathf.Max(-c.y, c.y - (m_Dims.y - 1)), Mathf.Max(-c.z, c.z - (m_Dims.z - 1))));
+                int maxR = outside + Mathf.Max(m_Dims.x, Mathf.Max(m_Dims.y, m_Dims.z)) + 1;
+                for (int r = outside; r <= maxR; r++)
+                {
+                    for (int dx = -r; dx <= r; dx++)
+                        for (int dy = -r; dy <= r; dy++)
+                        {
+                            bool edge = Math.Abs(dx) == r || Math.Abs(dy) == r;
+                            for (int dz = -r; dz <= r; dz += edge || r == 0 ? 1 : 2 * r)
+                                Visit(c.x + dx, c.y + dy, c.z + dz, p, ref best, ref bestTri, ref bestBary);
+                        }
+                    // Every cell further out is at least r cells away from the point.
+                    if (bestTri >= 0 && Mathf.Sqrt(best) <= r * m_Size) break;
+                }
+                return bestTri >= 0;
+            }
+
+            void Visit(int x, int y, int z, Vector3 p, ref float best, ref int bestTri, ref Vector3 bestBary)
+            {
+                if (x < 0 || y < 0 || z < 0 || x >= m_Dims.x || y >= m_Dims.y || z >= m_Dims.z) return;
+                if (!m_Cells.TryGetValue(Key(x, y, z), out var list)) return;
+                foreach (int t in list)
+                {
+                    if (m_Stamp[t] == m_Query) continue;
+                    m_Stamp[t] = m_Query;
+                    var q = Closest(p, m_Pos[m_Tris[t * 3]], m_Pos[m_Tris[t * 3 + 1]], m_Pos[m_Tris[t * 3 + 2]], out var bary);
+                    float d = (q - p).sqrMagnitude;
+                    if (d < best) { best = d; bestTri = t; bestBary = bary; }
+                }
+            }
+
+            /// <summary>Closest point on triangle abc to p, with its barycentric weights (Ericson, Real-Time Collision Detection 5.1.5).</summary>
+            static Vector3 Closest(Vector3 p, Vector3 a, Vector3 b, Vector3 c, out Vector3 bary)
+            {
+                var ab = b - a; var ac = c - a; var ap = p - a;
+                float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
+                if (d1 <= 0f && d2 <= 0f) { bary = new Vector3(1, 0, 0); return a; }
+                var bp = p - b;
+                float d3 = Vector3.Dot(ab, bp), d4 = Vector3.Dot(ac, bp);
+                if (d3 >= 0f && d4 <= d3) { bary = new Vector3(0, 1, 0); return b; }
+                float vc = d1 * d4 - d3 * d2;
+                if (vc <= 0f && d1 >= 0f && d3 <= 0f)
+                {
+                    float v = d1 / (d1 - d3);
+                    bary = new Vector3(1 - v, v, 0);
+                    return a + v * ab;
+                }
+                var cp = p - c;
+                float d5 = Vector3.Dot(ab, cp), d6 = Vector3.Dot(ac, cp);
+                if (d6 >= 0f && d5 <= d6) { bary = new Vector3(0, 0, 1); return c; }
+                float vb = d5 * d2 - d1 * d6;
+                if (vb <= 0f && d2 >= 0f && d6 <= 0f)
+                {
+                    float w = d2 / (d2 - d6);
+                    bary = new Vector3(1 - w, 0, w);
+                    return a + w * ac;
+                }
+                float va = d3 * d6 - d5 * d4;
+                if (va <= 0f && d4 - d3 >= 0f && d5 - d6 >= 0f)
+                {
+                    float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                    bary = new Vector3(0, 1 - w, w);
+                    return b + w * (c - b);
+                }
+                float denom = 1f / (va + vb + vc);
+                float vv = vb * denom, ww = vc * denom;
+                if (float.IsNaN(vv) || float.IsNaN(ww)) { bary = new Vector3(1, 0, 0); return a; }   // degenerate triangle
+                bary = new Vector3(1 - vv - ww, vv, ww);
+                return a + ab * vv + ac * ww;
+            }
+        }
+    }
+}
