@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Animations;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
@@ -138,6 +139,12 @@ namespace AviTools
             }
 
             // ---- the body surface in its current pose, with each vertex's weights on avatar bones
+            var bodyBones = new HashSet<Transform>();
+            foreach (var s in sources)
+            {
+                foreach (var t in s.smr.bones) if (t != null) bodyBones.Add(t);
+                foreach (var t in s.bones) if (t != null) bodyBones.Add(t);
+            }
             var bones = new List<Transform>();
             var boneIndex = new Dictionary<Transform, int>();
             var srcPos = new List<Vector3>();
@@ -187,6 +194,7 @@ namespace AviTools
 
             Mesh built;
             Transform[] usedBones;
+            var follows = new List<(Transform bone, float[] weights)>();
             Vector3[] clothWorld;
             try
             {
@@ -200,6 +208,33 @@ namespace AviTools
                     // Vertices on a UV or hard-edge seam sit on top of each other: they get one shared weight so seams never tear.
                     var weld = Weld(clothWorld, out int welded, out var weldPos);
                     var adjacency = Adjacency(cloth.Triangles, weld, welded);
+
+                    // The clothing's own bones (a leaf's physics chain): parts weighted to them keep those weights.
+                    var oldBones = clothSmr != null ? clothSmr.bones : null;
+                    var oldWeights = clothSmr != null ? clothMesh.boneWeights : null;
+                    float[] own = null;
+                    var firstOf = new int[welded];
+                    for (int i = n - 1; i >= 0; i--) firstOf[weld[i]] = i;
+                    if (oldBones != null && oldWeights != null && oldWeights.Length == n)
+                    {
+                        var isOwn = new bool[oldBones.Length];
+                        bool anyOwn = false;
+                        for (int i = 0; i < oldBones.Length; i++)
+                        {
+                            isOwn[i] = oldBones[i] != null && !bodyBones.Contains(oldBones[i]) && !IsAncestorOfAny(oldBones[i], bones);
+                            anyOwn |= isOwn[i];
+                        }
+                        if (anyOwn)
+                        {
+                            own = new float[welded];
+                            float On(int i, float w) => i >= 0 && i < isOwn.Length && isOwn[i] ? w : 0f;
+                            for (int v = 0; v < welded; v++)
+                            {
+                                var w = oldWeights[firstOf[v]];
+                                own[v] = On(w.boneIndex0, w.weight0) + On(w.boneIndex1, w.weight1) + On(w.boneIndex2, w.weight2) + On(w.boneIndex3, w.weight3);
+                            }
+                        }
+                    }
 
                     // ---- nearest body point for every clothing vertex, its weights blended across the body triangle
                     int B = bones.Count;
@@ -247,7 +282,9 @@ namespace AviTools
                     }
 
                     // ---- the other parts move as one piece with where they attach
-                    Stiffen(dense, B, gap, adjacency, weldPos, grid.Size, follow);
+                    var kept = new bool[welded];
+                    var anchors = new List<(List<int> verts, float[] weights)>();
+                    Stiffen(dense, B, gap, adjacency, weldPos, grid.Size, follow, own, kept, anchors);
 
                     // ---- a light blend with neighbours, so a fold that jumps between two body parts doesn't crease
                     var next = new float[dense.Length];
@@ -271,12 +308,31 @@ namespace AviTools
 
                     // ---- strongest four bones per vertex, normalized; only the bones actually used go on the renderer
                     var weights = new BoneWeight[welded];
-                    var used = new Dictionary<int, int>();
+                    var used = new Dictionary<Transform, int>();
                     var order = new List<Transform>();
+                    int SlotOf(Transform bt)
+                    {
+                        if (!used.TryGetValue(bt, out int id)) { id = order.Count; order.Add(bt); used[bt] = id; }
+                        return id;
+                    }
                     var top = new int[k_MaxInfluences];
                     var topW = new float[k_MaxInfluences];
                     for (int v = 0; v < welded; v++)
                     {
+                        if (kept[v])
+                        {
+                            // Rides its own bones, exactly as weighted before.
+                            var ow = oldWeights[firstOf[v]];
+                            int Old(int i, float w) => w > 0f && i >= 0 && i < oldBones.Length && oldBones[i] != null ? SlotOf(oldBones[i]) : 0;
+                            weights[v] = new BoneWeight
+                            {
+                                boneIndex0 = Old(ow.boneIndex0, ow.weight0), weight0 = ow.weight0,
+                                boneIndex1 = Old(ow.boneIndex1, ow.weight1), weight1 = ow.weight1,
+                                boneIndex2 = Old(ow.boneIndex2, ow.weight2), weight2 = ow.weight2,
+                                boneIndex3 = Old(ow.boneIndex3, ow.weight3), weight3 = ow.weight3,
+                            };
+                            continue;
+                        }
                         int o = v * B;
                         for (int k = 0; k < k_MaxInfluences; k++) { top[k] = -1; topW[k] = 0f; }
                         for (int b = 0; b < B; b++)
@@ -294,12 +350,7 @@ namespace AviTools
                         total = 0f;
                         for (int k = 0; k < k_MaxInfluences; k++) total += topW[k];
                         if (total <= 0f) { top[0] = 0; topW[0] = 1f; total = 1f; }   // nothing found: ride the first bone
-                        int Slot(int k)
-                        {
-                            if (top[k] < 0) return 0;
-                            if (!used.TryGetValue(top[k], out int id)) { id = order.Count; order.Add(bones[top[k]]); used[top[k]] = id; }
-                            return id;
-                        }
+                        int Slot(int k) => top[k] < 0 ? 0 : SlotOf(bones[top[k]]);
                         weights[v] = new BoneWeight
                         {
                             boneIndex0 = Slot(0), weight0 = topW[0] / total,
@@ -308,7 +359,26 @@ namespace AviTools
                             boneIndex3 = Slot(3), weight3 = topW[3] / total,
                         };
                     }
+                    if (order.Count == 0) order.Add(bones[0]);
                     usedBones = order.ToArray();
+
+                    // Each own bone chain's top bone follows the band where its part touches, through a Parent Constraint.
+                    foreach (var (verts, aw) in anchors)
+                    {
+                        var chain = new HashSet<Transform>();
+                        foreach (int v in verts)
+                        {
+                            var ow = oldWeights[firstOf[v]];
+                            void Use(int i, float w) { if (w > 0f && i >= 0 && i < oldBones.Length && oldBones[i] != null && !bodyBones.Contains(oldBones[i])) chain.Add(oldBones[i]); }
+                            Use(ow.boneIndex0, ow.weight0); Use(ow.boneIndex1, ow.weight1); Use(ow.boneIndex2, ow.weight2); Use(ow.boneIndex3, ow.weight3);
+                        }
+                        foreach (var head in chain)
+                        {
+                            bool hasParentInChain = false;
+                            for (var pp = head.parent; pp != null && !hasParentInChain; pp = pp.parent) hasParentInChain = chain.Contains(pp);
+                            if (!hasParentInChain) follows.Add((head, aw));
+                        }
+                    }
 
                     built = Build(go.transform, clothMesh, cloth, clothSmr, weld, weights, usedBones);
                 }
@@ -358,6 +428,8 @@ namespace AviTools
             bounds.Expand(bounds.size.magnitude * 0.1f);
             smr.localBounds = bounds;
             PrefabUtility.RecordPrefabInstancePropertyModifications(smr);
+
+            foreach (var (bone, fw) in follows) Follow(bone, fw, bones);
             return null;
         }
 
@@ -519,14 +591,15 @@ namespace AviTools
         /// one set of weights: the average of the attached vertices it hangs from, or, for a loose piece that touches
         /// nothing attached, the weights of the attached vertex nearest to it. So it moves rigidly with its root.
         /// </summary>
-        static void Stiffen(float[] dense, int B, float[] gap, List<int>[] adjacency, List<Vector3> pos, float cell, bool[] follow)
+        static void Stiffen(float[] dense, int B, float[] gap, List<int>[] adjacency, List<Vector3> pos, float cell, bool[] follow,
+            float[] own, bool[] kept, List<(List<int>, float[])> anchors)
         {
             int n = gap.Length;
             if (follow != null)
             {
                 var unpicked = new bool[n];
                 for (int v = 0; v < n; v++) unpicked[v] = !follow[v];
-                Rigid(dense, B, unpicked, adjacency, pos);
+                Rigid(dense, B, unpicked, adjacency, pos, own, kept, anchors);
                 return;
             }
             var sorted = (float[])gap.Clone();
@@ -582,10 +655,11 @@ namespace AviTools
             for (int v = 0; v < n; v++)
                 if (!loose[v] && sizes[part[v]] < biggest[island[v]] * 0.25f) { loose[v] = true; any = true; }
             if (!any) return;
-            Rigid(dense, B, loose, adjacency, pos);
+            Rigid(dense, B, loose, adjacency, pos, own, kept, anchors);
         }
 
-        static void Rigid(float[] dense, int B, bool[] loose, List<int>[] adjacency, List<Vector3> pos)
+        static void Rigid(float[] dense, int B, bool[] loose, List<int>[] adjacency, List<Vector3> pos,
+            float[] own, bool[] kept, List<(List<int>, float[])> anchors)
         {
             int n = loose.Length;
             bool anyAttached = false;
@@ -615,17 +689,26 @@ namespace AviTools
 
                 if (roots.Count == 0)
                 {
-                    // A separate piece: hang it from the attached vertex closest to any of its vertices.
-                    float best = float.MaxValue; int bestV = -1;
+                    // A separate piece: hang it from the attached vertices it touches or pokes through, meaning the ones
+                    // about as close to it as the closest one (within a couple of edge lengths).
+                    var near = new float[n];
+                    float best = float.MaxValue;
+                    double edges = 0; int edgeCount = 0;
                     foreach (int v in region)
-                        for (int u = 0; u < n; u++)
-                        {
-                            if (loose[u]) continue;
-                            float d = (pos[u] - pos[v]).sqrMagnitude;
-                            if (d < best) { best = d; bestV = u; }
-                        }
-                    if (bestV < 0) continue;
-                    roots.Add(bestV);
+                        foreach (int u in adjacency[v]) { edges += (pos[u] - pos[v]).magnitude; edgeCount++; }
+                    float touch = edgeCount > 0 ? (float)(edges / edgeCount) * 2f : 0f;
+                    for (int u = 0; u < n; u++)
+                    {
+                        near[u] = float.MaxValue;
+                        if (loose[u]) continue;
+                        foreach (int v in region) near[u] = Mathf.Min(near[u], (pos[u] - pos[v]).sqrMagnitude);
+                        best = Mathf.Min(best, near[u]);
+                    }
+                    if (best == float.MaxValue) continue;
+                    float reach = Mathf.Sqrt(best) + touch;
+                    reach *= reach;
+                    for (int u = 0; u < n; u++)
+                        if (!loose[u] && near[u] <= reach) roots.Add(u);
                 }
 
                 Array.Clear(avg, 0, B);
@@ -634,7 +717,65 @@ namespace AviTools
                 float inv = 1f / roots.Count;
                 foreach (int v in region)
                     for (int b = 0; b < B; b++) dense[v * B + b] = avg[b] * inv;
+
+                // Weighted to the clothing's own bones (physics): it keeps them, and their top bone follows instead.
+                if (own != null)
+                {
+                    float share = 0f;
+                    foreach (int v in region) share += own[v];
+                    if (share > region.Count * 0.5f)
+                    {
+                        foreach (int v in region) kept[v] = true;
+                        var aw = new float[B];
+                        for (int b = 0; b < B; b++) aw[b] = avg[b] * inv;
+                        anchors.Add((new List<int>(region), aw));
+                    }
+                }
             }
+        }
+
+        static bool IsAncestorOfAny(Transform t, List<Transform> of)
+        {
+            foreach (var o in of)
+                if (o != null && o != t && o.IsChildOf(t)) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Makes <paramref name="bone"/> follow the given body bones (blended by weight) with a Parent Constraint, held
+        /// where it is now. Its children, and any PhysBone on it, still move on their own.
+        /// </summary>
+        static void Follow(Transform bone, float[] w, List<Transform> bones)
+        {
+            float max = 0f;
+            foreach (var f in w) max = Mathf.Max(max, f);
+            if (max <= 0f) return;
+            var picks = new List<(Transform t, float w)>();
+            for (int b = 0; b < w.Length; b++)
+                if (w[b] >= max * 0.1f && bones[b] != null && bones[b] != bone && !bones[b].IsChildOf(bone)) picks.Add((bones[b], w[b]));
+            picks.Sort((x, y) => y.w.CompareTo(x.w));
+            if (picks.Count > 4) picks.RemoveRange(4, picks.Count - 4);
+            if (picks.Count == 0) return;
+
+            var pc = bone.GetComponent<ParentConstraint>();
+            if (pc == null) pc = Undo.AddComponent<ParentConstraint>(bone.gameObject);
+            else Undo.RecordObject(pc, k_Title);
+            while (pc.sourceCount > 0) pc.RemoveSource(0);
+            pc.translationAtRest = bone.localPosition;
+            pc.rotationAtRest = bone.localEulerAngles;
+            float total = 0f;
+            foreach (var p in picks) total += p.w;
+            for (int i = 0; i < picks.Count; i++)
+            {
+                var src = picks[i].t;
+                pc.AddSource(new ConstraintSource { sourceTransform = src, weight = picks[i].w / total });
+                pc.SetTranslationOffset(i, src.InverseTransformPoint(bone.position));
+                pc.SetRotationOffset(i, (Quaternion.Inverse(src.rotation) * bone.rotation).eulerAngles);
+            }
+            pc.weight = 1f;
+            pc.locked = true;
+            pc.constraintActive = true;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(pc);
         }
 
         /// <summary>Gives vertices at the same spot one shared id.</summary>
