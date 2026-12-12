@@ -184,10 +184,11 @@ namespace AviTools
                     int B = bones.Count;
                     var dense = new float[welded * B];
                     var grid = new TriangleGrid(srcPos, srcTris);
+                    var gap = new float[welded];
                     for (int v = 0; v < welded; v++)
                     {
                         if ((v & 255) == 0) EditorUtility.DisplayProgressBar(k_Title, go.name + ": reading the body", (float)v / welded);
-                        if (!grid.Nearest(weldPos[v], out int tri, out var bary)) continue;
+                        if (!grid.Nearest(weldPos[v], out int tri, out var bary, out gap[v])) continue;
                         for (int k = 0; k < 3; k++)
                         {
                             float f = bary[k];
@@ -200,6 +201,9 @@ namespace AviTools
                             if (w.b3 >= 0) dense[o + w.b3] += f * w.w3;
                         }
                     }
+
+                    // ---- parts that stick out away from the body move as one piece with where they attach
+                    Stiffen(dense, B, gap, adjacency, weldPos, grid.Size);
 
                     // ---- a light blend with neighbours, so a fold that jumps between two body parts doesn't crease
                     var next = new float[dense.Length];
@@ -465,6 +469,75 @@ namespace AviTools
             return mesh;
         }
 
+        /// <summary>
+        /// Vertices well away from the body (a flap, a knot's tail, a bow) would otherwise mix the weights of whatever
+        /// body parts happen to be closest and warp as those bend. Each connected stretch of such vertices instead takes
+        /// one set of weights: the average of the attached vertices it hangs from, or, for a loose piece that touches
+        /// nothing attached, the weights of the attached vertex nearest to it. So it moves rigidly with its root.
+        /// </summary>
+        static void Stiffen(float[] dense, int B, float[] gap, List<int>[] adjacency, List<Vector3> pos, float cell)
+        {
+            int n = gap.Length;
+            var sorted = (float[])gap.Clone();
+            Array.Sort(sorted);
+            float median = sorted[n / 2];
+            // "Away from the body": clearly further out than the cloth typically sits, ignoring the body mesh's own detail.
+            float limit = Mathf.Max(median * 2.5f, cell * 0.5f);
+            var loose = new bool[n];
+            bool any = false, anyAttached = false;
+            for (int v = 0; v < n; v++)
+            {
+                loose[v] = gap[v] > limit;
+                any |= loose[v];
+                anyAttached |= !loose[v];
+            }
+            if (!any || !anyAttached) return;
+
+            var seen = new bool[n];
+            var region = new List<int>();
+            var roots = new HashSet<int>();
+            var stack = new Stack<int>();
+            var avg = new float[B];
+            for (int start = 0; start < n; start++)
+            {
+                if (!loose[start] || seen[start]) continue;
+                region.Clear(); roots.Clear();
+                stack.Push(start); seen[start] = true;
+                while (stack.Count > 0)
+                {
+                    int v = stack.Pop();
+                    region.Add(v);
+                    foreach (int u in adjacency[v])
+                    {
+                        if (!loose[u]) roots.Add(u);
+                        else if (!seen[u]) { seen[u] = true; stack.Push(u); }
+                    }
+                }
+
+                if (roots.Count == 0)
+                {
+                    // A separate piece: hang it from the attached vertex closest to any of its vertices.
+                    float best = float.MaxValue; int bestV = -1;
+                    foreach (int v in region)
+                        for (int u = 0; u < n; u++)
+                        {
+                            if (loose[u]) continue;
+                            float d = (pos[u] - pos[v]).sqrMagnitude;
+                            if (d < best) { best = d; bestV = u; }
+                        }
+                    if (bestV < 0) continue;
+                    roots.Add(bestV);
+                }
+
+                Array.Clear(avg, 0, B);
+                foreach (int r in roots)
+                    for (int b = 0; b < B; b++) avg[b] += dense[r * B + b];
+                float inv = 1f / roots.Count;
+                foreach (int v in region)
+                    for (int b = 0; b < B; b++) dense[v * B + b] = avg[b] * inv;
+            }
+        }
+
         /// <summary>Gives vertices at the same spot one shared id.</summary>
         static int[] Weld(Vector3[] pos, out int count, out List<Vector3> weldPos)
         {
@@ -509,6 +582,7 @@ namespace AviTools
             readonly Dictionary<long, List<int>> m_Cells = new Dictionary<long, List<int>>();
             readonly Vector3 m_Min;
             readonly float m_Size;
+            public float Size => m_Size;
             readonly Vector3Int m_Dims;
             readonly int[] m_Stamp;
             int m_Query;
@@ -556,8 +630,9 @@ namespace AviTools
 
             static long Key(int x, int y, int z) => ((long)x << 42) | ((long)y << 21) | (long)z;
 
-            public bool Nearest(Vector3 p, out int bestTri, out Vector3 bestBary)
+            public bool Nearest(Vector3 p, out int bestTri, out Vector3 bestBary, out float distance)
             {
+                distance = float.MaxValue;
                 bestTri = -1;
                 bestBary = default;
                 float best = float.MaxValue;
@@ -578,6 +653,7 @@ namespace AviTools
                     // Every cell further out is at least r cells away from the point.
                     if (bestTri >= 0 && Mathf.Sqrt(best) <= r * m_Size) break;
                 }
+                if (bestTri >= 0) distance = Mathf.Sqrt(best);
                 return bestTri >= 0;
             }
 
