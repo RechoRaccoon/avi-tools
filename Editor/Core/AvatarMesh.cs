@@ -168,9 +168,9 @@ namespace AviTools
         }
 
         /// <summary>
-        /// UV island id for every triangle, like the legacy painter and Blender's UV "select linked": triangles of the
-        /// same submesh that share a UV point belong together, so parts split by a UV seam stay apart even when their
-        /// vertices touch in 3D.
+        /// Connected part id for every triangle, like Blender's "select linked" (L): triangles of the same submesh that
+        /// share a corner (same place and same UV) belong together, so parts split by a UV seam stay apart even when
+        /// their vertices touch in 3D, and separate pieces stay apart even when their UVs overlap.
         /// </summary>
         public int[] Islands
         {
@@ -184,7 +184,13 @@ namespace AviTools
                     while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
                     return x;
                 }
-                var first = new Dictionary<(int, long, long), int>(TriangleCount);
+                // Joined where they share a corner in 3D with the same UV there, like Blender's L: pieces that only
+                // touch in the UV map (overlapping UVs, or a mesh with no real UVs) stay apart, and so do parts split by a
+                // UV seam.
+                var pos = SourceMesh.vertices;
+                var size = SourceMesh.bounds.size;
+                float q = 1e5f / Mathf.Max(1e-6f, Mathf.Max(size.x, Mathf.Max(size.y, size.z)));
+                var first = new Dictionary<(int, long, long, long, long, long), int>(TriangleCount);
                 for (int s = 0; s < SubmeshCount; s++)
                 {
                     first.Clear();
@@ -192,8 +198,11 @@ namespace AviTools
                     {
                         for (int k = 0; k < 3; k++)
                         {
-                            var uv = UV[Triangles[t * 3 + k]];
-                            var key = (s, (long)Mathf.Round(uv.x * 262144f), (long)Mathf.Round(uv.y * 262144f));
+                            int vi = Triangles[t * 3 + k];
+                            var uv = UV[vi];
+                            var p = vi < pos.Length ? pos[vi] : Vector3.zero;
+                            var key = (s, (long)Mathf.Round(uv.x * 262144f), (long)Mathf.Round(uv.y * 262144f),
+                                (long)Mathf.Round(p.x * q), (long)Mathf.Round(p.y * q), (long)Mathf.Round(p.z * q));
                             if (!first.TryGetValue(key, out int other)) { first.Add(key, t); continue; }
                             int ra = Find(t), rb = Find(other);
                             if (ra != rb) parent[ra] = rb;
