@@ -161,35 +161,7 @@ namespace AviTools
                         if (mats[i] == null || d.topo[i] != MeshTopology.Triangles) continue;
                         var look = looks[mats[i]];
                         if (!look.outline) continue;
-                        var part = new OutlineBuilder.Part
-                        {
-                            tris = d.subs[i].ToArray(),
-                            width = look.outlineWidth * Mathf.Max(0.01f, o.outlineScale),
-                            paletteUV = new Vector2((palette.IndexOf(look.outlineColor) + 0.5f) / PaletteWidth(palette.Count), 0.5f),
-                        };
-                        if (look.outlineMask != null)
-                        {
-                            if (!masks.TryGetValue(look.outlineMask, out var mk))
-                            {
-                                var px = QuestTextures.ReadMask(look.outlineMask, 256, out int mw, out int mh);
-                                mk = (px, mw, mh);
-                                masks[look.outlineMask] = mk;
-                            }
-                            part.mask = mk.px; part.maskW = mk.w; part.maskH = mk.h;
-                            part.maskScale = look.outlineMaskScale; part.maskOffset = look.outlineMaskOffset;
-                        }
-                        if ((look.cutout || look.transparent) && look.mainTex != null)
-                        {
-                            if (!alphas.TryGetValue(look.mainTex, out var ak))
-                            {
-                                var px = QuestTextures.ReadMask(look.mainTex, 256, out int aw, out int ah, alpha: true);
-                                ak = (px, aw, ah);
-                                alphas[look.mainTex] = ak;
-                            }
-                            part.alpha = ak.px; part.alphaW = ak.w; part.alphaH = ak.h;
-                            part.alphaScale = look.mainScale; part.alphaOffset = look.mainOffset;
-                            part.alphaCutoff = look.cutout ? MaterialLook.FloatOf(mats[i], 0.5f, "_Cutoff", "_AlphaClip", "_AlphaCutoff") : -1f;
-                        }
+                        var part = MakePart(look, mats[i], d.subs[i].ToArray(), o.outlineScale, palette, masks, alphas);
                         parts.Add(part);
                         rep.outlined++;
                     }
@@ -241,6 +213,135 @@ namespace AviTools
             if (rep.androidBytes > budget)
                 rep.notes.Add("Even at their smallest the textures are over the Quest budget. Check the Optimizer's Measure exactly before uploading.");
             rep.textures = made.Count;
+            AssetDatabase.SaveAssets();
+            return rep;
+        }
+
+        /// <summary>One material's outline, with the width, color, width mask and alpha its PC shader uses.</summary>
+        static OutlineBuilder.Part MakePart(MaterialLook look, Material mat, int[] tris, float scale, List<Color> palette,
+            Dictionary<Texture, (float[] px, int w, int h)> masks, Dictionary<Texture, (float[] px, int w, int h)> alphas)
+        {
+            var part = new OutlineBuilder.Part
+            {
+                tris = tris,
+                width = look.outlineWidth * Mathf.Max(0.01f, scale),
+                paletteUV = new Vector2((palette.IndexOf(look.outlineColor) + 0.5f) / PaletteWidth(palette.Count), 0.5f),
+            };
+            if (look.outlineMask != null)
+            {
+                if (!masks.TryGetValue(look.outlineMask, out var mk))
+                {
+                    var px = QuestTextures.ReadMask(look.outlineMask, 256, out int mw, out int mh);
+                    mk = (px, mw, mh);
+                    masks[look.outlineMask] = mk;
+                }
+                part.mask = mk.px; part.maskW = mk.w; part.maskH = mk.h;
+                part.maskScale = look.outlineMaskScale; part.maskOffset = look.outlineMaskOffset;
+            }
+            if ((look.cutout || look.transparent) && look.mainTex != null)
+            {
+                if (!alphas.TryGetValue(look.mainTex, out var ak))
+                {
+                    var px = QuestTextures.ReadMask(look.mainTex, 256, out int aw, out int ah, alpha: true);
+                    ak = (px, aw, ah);
+                    alphas[look.mainTex] = ak;
+                }
+                part.alpha = ak.px; part.alphaW = ak.w; part.alphaH = ak.h;
+                part.alphaScale = look.mainScale; part.alphaOffset = look.mainOffset;
+                part.alphaCutoff = look.cutout ? MaterialLook.FloatOf(mat, 0.5f, "_Cutoff", "_AlphaClip", "_AlphaCutoff") : -1f;
+            }
+            return part;
+        }
+
+        /// <summary>
+        /// Adds outlines to an existing Quest avatar, read from its PC avatar's materials exactly as Run does. Each
+        /// Quest renderer is matched to the PC renderer at the same place in the hierarchy. An outline added before
+        /// is replaced, not doubled. Only the Quest avatar's meshes and materials change.
+        /// </summary>
+        public static Report AddOutlines(GameObject quest, GameObject pc, string folder, QuestOptions o)
+        {
+            var rep = new Report();
+            var shader = FindToonStandard();
+            if (shader == null)
+                throw new InvalidOperationException("VRChat's Toon Standard shader wasn't found. Update the VRChat SDK (3.8.1 or newer) in the Creator Companion, then try again.");
+
+            var pairs = new List<(Renderer q, Renderer p)>();
+            foreach (var r in quest.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!(r is SkinnedMeshRenderer || r is MeshRenderer) || MeshOf(r) == null) continue;
+                string path = AnimationUtility.CalculateTransformPath(r.transform, quest.transform);
+                var t = path.Length == 0 ? pc.transform : pc.transform.Find(path);
+                var p = t != null ? t.GetComponent(r.GetType()) as Renderer : null;
+                if (p != null && MeshOf(p) != null) pairs.Add((r, p));
+            }
+
+            var looks = new Dictionary<Material, MaterialLook>();
+            var palette = new List<Color>();
+            foreach (var (_, p) in pairs)
+                foreach (var m in p.sharedMaterials)
+                {
+                    if (m == null || looks.ContainsKey(m)) continue;
+                    var look = MaterialLook.Read(m);
+                    looks[m] = look;
+                    if (look.outline && !palette.Contains(look.outlineColor)) palette.Add(look.outlineColor);
+                }
+            if (palette.Count == 0) return rep;
+
+            string matDir = ProjectIO.EnsureFolder(folder + "/Materials");
+            string texDir = ProjectIO.EnsureFolder(folder + "/Textures");
+            string meshDir = ProjectIO.EnsureFolder(folder + "/Meshes");
+            var outlineMat = OutlineMaterial(quest.name, palette, shader, FindRamp(), matDir, texDir);
+            var masks = new Dictionary<Texture, (float[] px, int w, int h)>();
+            var alphas = new Dictionary<Texture, (float[] px, int w, int h)>();
+
+            for (int pi = 0; pi < pairs.Count; pi++)
+            {
+                var (qr, pr) = pairs[pi];
+                EditorUtility.DisplayProgressBar("Add Quest Outlines", "Building " + qr.name, (float)pi / pairs.Count);
+                var pcMesh = MeshOf(pr);
+                var qMesh = MeshOf(qr);
+                var pcMats = pr.sharedMaterials;
+                int subCount = pcMesh.subMeshCount;
+
+                // A Quest mesh with one submesh more than the PC one already has an outline: rebuild from the PC mesh.
+                Mesh baseMesh;
+                if (qMesh.subMeshCount == subCount) baseMesh = qMesh;
+                else if (qMesh.subMeshCount == subCount + 1) baseMesh = pcMesh;
+                else
+                {
+                    rep.notes.Add($"{qr.name}: its mesh no longer matches the PC one, so it was skipped.");
+                    continue;
+                }
+
+                bool any = false;
+                for (int i = 0; i < Mathf.Min(pcMats.Length, subCount); i++)
+                    any |= pcMats[i] != null && looks[pcMats[i]].outline && baseMesh.GetTopology(i) == MeshTopology.Triangles;
+                if (!any) continue;
+
+                var d = MeshData.Read(baseMesh);
+                var parts = new List<OutlineBuilder.Part>();
+                for (int i = 0; i < Mathf.Min(pcMats.Length, subCount); i++)
+                {
+                    if (pcMats[i] == null || d.topo[i] != MeshTopology.Triangles) continue;
+                    var look = looks[pcMats[i]];
+                    if (!look.outline) continue;
+                    parts.Add(MakePart(look, pcMats[i], d.subs[i].ToArray(), o.outlineScale, palette, masks, alphas));
+                    rep.outlined++;
+                }
+                var hull = OutlineBuilder.Append(d, qr, parts, null);
+                if (hull.Count == 0) continue;
+                d.subs.Add(hull);
+                d.topo.Add(MeshTopology.Triangles);
+
+                var qMats = qr.sharedMaterials;
+                var newMats = new List<Material>();
+                for (int i = 0; i < subCount; i++) newMats.Add(i < qMats.Length ? qMats[i] : null);
+                newMats.Add(outlineMat);
+
+                var built = d.Build(pcMesh.name + " (Quest)");
+                AssetDatabase.CreateAsset(built, AssetDatabase.GenerateUniqueAssetPath(meshDir + "/" + ProjectIO.Safe(qr.name) + ".asset"));
+                Assign(qr, built, newMats.ToArray());
+            }
             AssetDatabase.SaveAssets();
             return rep;
         }

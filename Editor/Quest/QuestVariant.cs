@@ -100,6 +100,86 @@ namespace AviTools
             return quest;
         }
 
+        /// <summary>
+        /// Adds outlines to a Name/Quest avatar (or the Quest partner of a Name/PC one), matching the outlines its
+        /// Name/PC avatar's shaders draw, without converting anything else.
+        /// </summary>
+        public static void AddOutlines(GameObject picked)
+        {
+            const string title = "Add Quest Outlines";
+            if (picked == null || EditorUtility.IsPersistent(picked) || Application.isPlaying) return;
+            var root = AvatarSession.FindAvatarRoot(picked.transform).gameObject;
+            SplitName(root.name, out string baseName, out string suffix);
+            bool isQuest = string.Equals(suffix, "Quest", StringComparison.OrdinalIgnoreCase);
+            bool isPc = string.Equals(suffix, "PC", StringComparison.OrdinalIgnoreCase);
+            var quest = isQuest ? root : isPc ? FindPartner(root, baseName + "/Quest") : null;
+            var pc = isPc ? root : isQuest ? FindPartner(root, baseName + "/PC") : null;
+            if (quest == null || pc == null)
+            {
+                EditorUtility.DisplayDialog(title, $"This needs both \"{baseName}/PC\" and \"{baseName}/Quest\" in the scene. The outlines are copied from the PC avatar's materials onto the Quest one.\n\nNothing was changed.", "OK");
+                return;
+            }
+            if (QuestConverter.FindToonStandard() == null)
+            {
+                EditorUtility.DisplayDialog(title, "VRChat's Toon Standard shader wasn't found in this project. Update the VRChat SDK (3.8.1 or newer) in the Creator Companion, then try again.\n\nNothing was changed.", "OK");
+                return;
+            }
+
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName(title);
+            int group = Undo.GetCurrentGroup();
+            QuestConverter.Report report;
+            try
+            {
+                report = QuestConverter.AddOutlines(quest, pc, QuestFolder(quest, baseName), QuestOptions.Load());
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                EditorUtility.ClearProgressBar();
+                EditorUtility.DisplayDialog(title, "Something went wrong while adding the outlines:\n\n" + e.Message + "\n\nCtrl+Z undoes any part that was changed.", "OK");
+                return;
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+                Undo.CollapseUndoOperations(group);
+            }
+
+            string msg = report.outlined > 0
+                ? $"Outlines added to {quest.name} on {report.outlined} material slot{(report.outlined == 1 ? "" : "s")}."
+                : $"{pc.name}'s materials don't draw any outlines, so nothing was added.";
+            if (report.notes.Count > 0) msg += "\n\n• " + string.Join("\n• ", report.notes);
+            EditorUtility.DisplayDialog(title, msg, "OK");
+        }
+
+        /// <summary>The scene object with this name, preferring one beside the avatar.</summary>
+        static GameObject FindPartner(GameObject root, string name)
+        {
+            GameObject found = null;
+            foreach (var go in Resources.FindObjectsOfTypeAll<GameObject>())
+            {
+                if (go.name != name || EditorUtility.IsPersistent(go) || !go.scene.IsValid() || go == root) continue;
+                if (go.transform.parent == root.transform.parent && go.scene == root.scene) return go;
+                found = found ?? go;
+            }
+            return found;
+        }
+
+        /// <summary>The folder the Quest variant's materials were made in, or a new one.</summary>
+        static string QuestFolder(GameObject quest, string baseName)
+        {
+            foreach (var r in quest.GetComponentsInChildren<Renderer>(true))
+                foreach (var m in r.sharedMaterials)
+                {
+                    string path = m != null ? AssetDatabase.GetAssetPath(m) : null;
+                    if (string.IsNullOrEmpty(path) || !path.StartsWith("Assets/Avi Tools/Quest/")) continue;
+                    string dir = System.IO.Path.GetDirectoryName(path).Replace('\\', '/');
+                    if (dir.EndsWith("/Materials")) return dir.Substring(0, dir.Length - "/Materials".Length);
+                }
+            return UniqueFolder("Assets/Avi Tools/Quest/" + ProjectIO.Safe(baseName));
+        }
+
         /// <summary>"Name/PC" → ("Name", "PC"); "Name" → ("Name", null).</summary>
         public static void SplitName(string name, out string baseName, out string suffix)
         {
