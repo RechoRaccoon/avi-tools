@@ -204,6 +204,9 @@ namespace AviTools
             // ---- the clothing as it looks now (blendshapes at zero, so their deltas can be rebuilt on top)
             var renderer = go.GetComponent<Renderer>();
             var clothSmr = renderer as SkinnedMeshRenderer;
+            // Run again on clothing done before: start from the prefab's own mesh and bones, so parts on the clothing's
+            // own bones (a leaf's physics chain) get those weights back even if an earlier run replaced them.
+            if (clothSmr != null && preview == null) UseOriginal(clothSmr);
             var clothMesh = MeshOf(go);
             int shapeCount = clothSmr != null ? clothMesh.blendShapeCount : 0;
             var savedShapes = new float[shapeCount];
@@ -766,6 +769,36 @@ namespace AviTools
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// When the skinned clothing is a prefab instance whose mesh was replaced (by an earlier run), puts the prefab's
+        /// mesh, bones and root bone back on it (recorded for undo) so this run reads the original weights.
+        /// </summary>
+        static void UseOriginal(SkinnedMeshRenderer smr)
+        {
+            var src = PrefabUtility.GetCorrespondingObjectFromSource(smr);
+            if (src == null || src.sharedMesh == null || src.sharedMesh == smr.sharedMesh) return;
+            if (smr.sharedMesh != null && src.sharedMesh.vertexCount != smr.sharedMesh.vertexCount) return;
+            var root = PrefabUtility.GetOutermostPrefabInstanceRoot(smr);
+            if (root == null) return;
+            var map = new Dictionary<Transform, Transform>();
+            foreach (var t in root.GetComponentsInChildren<Transform>(true))
+            {
+                var a = PrefabUtility.GetCorrespondingObjectFromSource(t);
+                if (a != null && !map.ContainsKey(a)) map[a] = t;
+            }
+            var srcBones = src.bones;
+            var bonesNow = new Transform[srcBones.Length];
+            for (int i = 0; i < srcBones.Length; i++)
+            {
+                if (srcBones[i] == null) continue;
+                if (!map.TryGetValue(srcBones[i], out bonesNow[i])) return;   // a bone that isn't in the scene: leave it be
+            }
+            Undo.RecordObject(smr, k_Title);
+            smr.sharedMesh = src.sharedMesh;
+            smr.bones = bonesNow;
+            if (src.rootBone != null && map.TryGetValue(src.rootBone, out var rb)) smr.rootBone = rb;
         }
 
         static bool OnlyFollows(ParentConstraint pc, HashSet<Transform> body)
