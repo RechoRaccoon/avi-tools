@@ -31,8 +31,8 @@ namespace AviTools
         {
             // A context-menu command runs once per selected object: only act once.
             if (cmd.context != null && Selection.gameObjects.Length > 1 && cmd.context != Selection.activeGameObject) return;
-            var go = Selection.activeGameObject;
-            if (!CanRun(go)) go = cmd.context as GameObject;
+            var go = MeshObject(Selection.activeGameObject);
+            if (!CanRun(go)) go = MeshObject(cmd.context as GameObject);
             if (CanRun(go)) WeightPaintWindow.Open(go);
         }
 
@@ -40,8 +40,25 @@ namespace AviTools
         static bool MenuValid()
         {
             foreach (var go in Selection.gameObjects)
-                if (CanRun(go)) return true;
+                if (CanRun(MeshObject(go))) return true;
             return false;
+        }
+
+        /// <summary>
+        /// The object holding the clothing's mesh: the object itself, or for a clothing prefab's top object (an
+        /// Armature and a mesh under it) the mesh inside it, the biggest one if there are several.
+        /// </summary>
+        static GameObject MeshObject(GameObject go)
+        {
+            if (go == null || MeshOf(go) != null) return go;
+            GameObject best = null;
+            int most = -1;
+            foreach (var r in go.GetComponentsInChildren<Renderer>(true))
+            {
+                var m = MeshOf(r.gameObject);
+                if (m != null && m.vertexCount > most) { most = m.vertexCount; best = r.gameObject; }
+            }
+            return best;
         }
 
         static Mesh MeshOf(GameObject go)
@@ -195,6 +212,7 @@ namespace AviTools
             Mesh built;
             Transform[] usedBones;
             var follows = new List<(Transform bone, float[] weights)>();
+            Transform[] oldBones = null;
             Vector3[] clothWorld;
             try
             {
@@ -210,7 +228,7 @@ namespace AviTools
                     var adjacency = Adjacency(cloth.Triangles, weld, welded);
 
                     // The clothing's own bones (a leaf's physics chain): parts weighted to them keep those weights.
-                    var oldBones = clothSmr != null ? clothSmr.bones : null;
+                    oldBones = clothSmr != null ? clothSmr.bones : null;
                     var oldWeights = clothSmr != null ? clothMesh.boneWeights : null;
                     float[] own = null;
                     var firstOf = new int[welded];
@@ -429,7 +447,23 @@ namespace AviTools
             smr.localBounds = bounds;
             PrefabUtility.RecordPrefabInstancePropertyModifications(smr);
 
-            foreach (var (bone, fw) in follows) Follow(bone, fw, bones);
+            // A Parent Constraint on a bone that a PhysBone swings would hold it still: follow with the first bone above
+            // the swinging ones instead (the chain's root), and take away constraints an earlier run put on the chain.
+            var swung = PhysBoneDriven(avatar);
+            if (oldBones != null)
+                foreach (var b in oldBones)
+                    for (var t = b; t != null && t != avatar && !bodyBones.Contains(t); t = t.parent)
+                        if (t.TryGetComponent(out ParentConstraint old) && OnlyFollows(old, bodyBones)) Undo.DestroyObjectImmediate(old);
+            var merged = new Dictionary<Transform, float[]>();
+            foreach (var (bone, fw) in follows)
+            {
+                var t = bone;
+                while (t != null && swung.Contains(t)) t = t.parent;
+                if (t == null || t == avatar || bodyBones.Contains(t) || go.transform.IsChildOf(t)) continue;
+                if (merged.TryGetValue(t, out var sum)) for (int b = 0; b < sum.Length; b++) sum[b] += fw[b];
+                else merged[t] = (float[])fw.Clone();
+            }
+            foreach (var kv in merged) Follow(kv.Key, kv.Value, bones);
             return null;
         }
 
@@ -732,6 +766,42 @@ namespace AviTools
                     }
                 }
             }
+        }
+
+        static bool OnlyFollows(ParentConstraint pc, HashSet<Transform> body)
+        {
+            if (pc.sourceCount == 0) return false;
+            for (int i = 0; i < pc.sourceCount; i++)
+                if (!body.Contains(pc.GetSource(i).sourceTransform)) return false;
+            return true;
+        }
+
+        /// <summary>Every transform a VRChat PhysBone moves (below each PhysBone's root, minus its ignored branches).</summary>
+        static HashSet<Transform> PhysBoneDriven(Transform avatar)
+        {
+            var set = new HashSet<Transform>();
+            foreach (var mb in avatar.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                if (mb == null || mb.GetType().Name != "VRCPhysBone") continue;
+                var type = mb.GetType();
+                var root = type.GetField("rootTransform")?.GetValue(mb) as Transform;
+                if (root == null) root = mb.transform;
+                var ignore = new HashSet<Transform>();
+                if (type.GetField("ignoreTransforms")?.GetValue(mb) is System.Collections.IEnumerable list)
+                    foreach (var o in list) if (o is Transform it && it != null) ignore.Add(it);
+                void Walk(Transform t)
+                {
+                    for (int i = 0; i < t.childCount; i++)
+                    {
+                        var c = t.GetChild(i);
+                        if (ignore.Contains(c)) continue;
+                        set.Add(c);
+                        Walk(c);
+                    }
+                }
+                Walk(root);
+            }
+            return set;
         }
 
         static bool IsAncestorOfAny(Transform t, List<Transform> of)
