@@ -9,17 +9,15 @@ using Object = UnityEngine.Object;
 namespace AviTools
 {
     /// <summary>
-    /// Fixes Poiyomi's inverted-hull outlines on an avatar in one go, by baking two things into each outlined mesh's
-    /// vertex colors (on a copy of the mesh; the original is kept and can be put back):
+    /// Fixes Poiyomi's inverted-hull outlines with one right-click (GameObject > Fix Outlines), by baking the
+    /// direction each vertex's outline is pushed into the mesh's vertex colors, on a copy of the mesh, and turning on
+    /// Poiyomi's "Vertex Color Normals" to read it:
     /// <list type="bullet">
-    /// <item>RGB: smoothed normals in tangent space, which Poiyomi's "Vertex Color Normals" pushes the outline along.
-    /// Hard edges (a bell's rim, a buckle, any low-poly piece) no longer split the hull open, so the outline stops
-    /// looking broken, hollow or floating there.</item>
-    /// <item>A: where the mesh touches or sinks into another mesh (a scarf resting on the body). Poiyomi's Outline Z
-    /// Offset reads it and draws just those parts of the outline slightly towards the camera, so they show over the
-    /// surface they clip into instead of disappearing inside it. The rest of the outline is untouched.</item>
+    /// <item>Smoothed normals, so hard edges (a bell's rim, any low-poly piece) no longer split the outline open.</item>
+    /// <item>Where the mesh touches or sinks into another mesh (a scarf's hem on the body), the outline is bent to run
+    /// along that surface instead of into it, so it isn't hidden there. Its width stays the material's own.</item>
     /// </list>
-    /// Every renderer in the avatar drawing with an outlined material is baked, since a material that reads vertex
+    /// Other meshes of the avatar sharing an outlined material are baked too, since a material that reads vertex
     /// colors as normals would draw a broken outline on a mesh without them.
     /// </summary>
     static class OutlineFix
@@ -41,7 +39,6 @@ namespace AviTools
 
         const string k_Menu = "GameObject/Fix Outlines";
         const float k_Touch = 0.008f;   // metres: this close to another surface counts as touching it
-        const float k_Pull = 5f;        // Poiyomi Outline Z Offset strength for the touching parts
 
         [MenuItem(k_Menu, false, 2)]
         static void Menu(MenuCommand cmd)
@@ -107,7 +104,7 @@ namespace AviTools
                 foreach (var p in todo)
                     if (selected.Contains(p.renderer) && (!p.isBody || direct.Contains(p.renderer))) pullOver.Add(p.renderer);
 
-                string msg = Run(avatar, todo, pullOver, k_Touch, k_Pull, out bool ok);
+                string msg = Run(avatar, todo, pullOver, k_Touch, out bool ok);
                 Debug.Log("Avi Tools: " + msg, avatar);
                 if (!ok) { problems.Add(msg); continue; }
                 foreach (var p in todo)
@@ -232,8 +229,7 @@ namespace AviTools
 
         /// <param name="pullOver">Renderers whose outline is drawn over the surfaces it touches or sinks into.</param>
         /// <param name="touch">How close (metres) to another surface counts as touching it.</param>
-        /// <param name="pull">Outline Z Offset strength (Poiyomi units) for the touching parts.</param>
-        public static string Run(Transform avatar, List<Part> parts, HashSet<Renderer> pullOver, float touch, float pull, out bool ok)
+        public static string Run(Transform avatar, List<Part> parts, HashSet<Renderer> pullOver, float touch, out bool ok)
         {
             ok = false;
             var todo = parts.FindAll(p => p.problem == null && p.renderer != null);
@@ -297,11 +293,13 @@ namespace AviTools
                     var original = OriginalOf(current) ?? current;
                     EditorUtility.DisplayProgressBar(k_Title, r.name, (float)k / todo.Count);
 
-                    float[] mask = null;
+                    var dirs = SmoothDirections(original);
+                    if (dirs == null) continue;
+                    int bent = 0;
                     if (grid != null && pullOver.Contains(r) && ownerOf.TryGetValue(r, out int self))
-                        mask = TouchMask(r, current, grid, worldTris, faceNormals, worldPos, self, touch);
+                        bent = BendAlongTouching(r, current, dirs, grid, worldTris, faceNormals, worldPos, self, touch);
 
-                    var built = Bake(original, mask);
+                    var built = Bake(original, dirs);
                     if (built == null) continue;
 
                     // Re-running updates the same copy, so everything pointing at it keeps working.
@@ -321,7 +319,7 @@ namespace AviTools
                         SetMesh(r, AssetDatabase.LoadAssetAtPath<Mesh>(path));
                     }
                     done.Add(r.name);
-                    if (mask != null && Array.Exists(mask, v => v > 0f)) touching.Add(r.name);
+                    if (bent > 0) touching.Add(r.name);
                 }
 
                 foreach (var m in materials)
@@ -329,9 +327,12 @@ namespace AviTools
                     Undo.RecordObject(m, k_Title);
                     m.SetFloat("_OutlineUseVertexColorNormals", 1f);
                     if (m.HasProperty("_OutlineVertexColorMask")) m.SetFloat("_OutlineVertexColorMask", 0f);   // the colors aren't a mask any more
-                    if (m.HasProperty("_OutlineZOffsetVertexColor")) m.SetFloat("_OutlineZOffsetVertexColor", 4f);   // A
-                    if (m.HasProperty("_OutlineZOffsetVertexColorStrength")) m.SetFloat("_OutlineZOffsetVertexColorStrength", 1f);
-                    if (m.HasProperty("_Offset_Z")) m.SetFloat("_Offset_Z", -pull);
+                    // Undo the Z offset an earlier version set: it pulled whole outlines forward, more the further away.
+                    if (m.HasProperty("_OutlineZOffsetVertexColor") && m.GetFloat("_OutlineZOffsetVertexColor") > 3.5f)
+                    {
+                        m.SetFloat("_OutlineZOffsetVertexColor", 0f);
+                        if (m.HasProperty("_Offset_Z")) m.SetFloat("_Offset_Z", 0f);
+                    }
                     EditorUtility.SetDirty(m);
                 }
                 AssetDatabase.SaveAssets();
@@ -345,7 +346,7 @@ namespace AviTools
             ok = true;
 
             string msg = "Fixed the outlines of " + string.Join(", ", done) + ".";
-            if (touching.Count > 0) msg += " Drawn over where they touch: " + string.Join(", ", touching) + ".";
+            if (touching.Count > 0) msg += " Bent along the body where they touch it: " + string.Join(", ", touching) + ".";
             var skipped = parts.FindAll(p => p.problem != null);
             foreach (var s in skipped) msg += "\nSkipped " + s.name + ": " + s.problem + ".";
             return msg;
@@ -353,30 +354,50 @@ namespace AviTools
 
         // ------------------------------------------------------------------ baking
 
-        /// <summary>A copy of <paramref name="source"/> with smoothed tangent-space normals in RGB and the touch mask in A.</summary>
-        static Mesh Bake(Mesh source, float[] mask)
+        /// <summary>
+        /// Smoothed normals of <paramref name="source"/>, already in the tangent space Poiyomi reads them in. Null for
+        /// an empty mesh.
+        /// </summary>
+        static Vector3[] SmoothDirections(Mesh source)
+        {
+            int n = source.vertexCount;
+            if (n == 0) return null;
+            var pos = new List<Vector3>(); source.GetVertices(pos);
+            var nrm = new List<Vector3>(); source.GetNormals(nrm);
+            var tan = new List<Vector4>(); source.GetTangents(tan);
+            if (nrm.Count != n || tan.Count != n)
+            {
+                var tmp = Object.Instantiate(source);
+                if (nrm.Count != n) tmp.RecalculateNormals();
+                tmp.RecalculateTangents();
+                tmp.GetNormals(nrm);
+                tmp.GetTangents(tan);
+                Object.DestroyImmediate(tmp);
+            }
+            var smooth = SmoothNormals(source, pos, nrm);
+            var dirs = new Vector3[n];
+            for (int i = 0; i < n; i++) dirs[i] = ToShaderTangentSpace(smooth[i], nrm[i], tan[i]);
+            return dirs;
+        }
+
+        /// <summary>A copy of <paramref name="source"/> with the outline directions (tangent space) in its vertex colors.</summary>
+        static Mesh Bake(Mesh source, Vector3[] dirs)
         {
             var mesh = Object.Instantiate(source);
             mesh.name = source.name + " (outlines)";
             int n = mesh.vertexCount;
-            if (n == 0) return null;
+            var check = new List<Vector3>();
+            mesh.GetNormals(check);
+            if (check.Count != n) mesh.RecalculateNormals();
+            var tan = new List<Vector4>();
+            mesh.GetTangents(tan);
+            if (tan.Count != n) mesh.RecalculateTangents();   // the same tangents SmoothDirections used
 
-            var pos = new List<Vector3>(); mesh.GetVertices(pos);
-            var nrm = new List<Vector3>(); mesh.GetNormals(nrm);
-            if (nrm.Count != n) { mesh.RecalculateNormals(); mesh.GetNormals(nrm); }
-            var tan = new List<Vector4>(); mesh.GetTangents(tan);
-            if (tan.Count != n) { mesh.RecalculateTangents(); mesh.GetTangents(tan); }
-
-            var smooth = SmoothNormals(mesh, pos, nrm);
             var colors = new Color[n];
             for (int i = 0; i < n; i++)
             {
-                var ts = ToShaderTangentSpace(smooth[i], nrm[i], tan.Count == n ? tan[i] : new Vector4(1, 0, 0, 1));
-                colors[i] = new Color(
-                    Mathf.Clamp01(ts.x * 0.5f + 0.5f),
-                    Mathf.Clamp01(ts.y * 0.5f + 0.5f),
-                    Mathf.Clamp01(ts.z * 0.5f + 0.5f),
-                    mask != null && i < mask.Length ? mask[i] : 0f);
+                var d = dirs[i];
+                colors[i] = new Color(Mathf.Clamp01(d.x * 0.5f + 0.5f), Mathf.Clamp01(d.y * 0.5f + 0.5f), Mathf.Clamp01(d.z * 0.5f + 0.5f), 1f);
             }
             mesh.colors = colors;
             return mesh;
@@ -464,61 +485,63 @@ namespace AviTools
         // ------------------------------------------------------------------ where a mesh touches the others
 
         /// <summary>
-        /// 1 where the vertex sits on, near or inside another visible mesh of the avatar, fading to 0 by twice
-        /// <paramref name="touch"/>, then spread one ring along the surface so the outline doesn't stop short.
+        /// Where the mesh touches or sinks into another visible mesh (a scarf's hem on the body), an outline pushed
+        /// along the mesh's own normal goes into that surface and is hidden. There the outline is bent to run along
+        /// the surface it touches instead, lifted just above it, so it shows as a line on top of it at the outline's
+        /// normal width, from every angle and distance. Works in the current pose. Returns how many vertices bent.
         /// </summary>
-        static float[] TouchMask(Renderer r, Mesh mesh, TriangleGrid grid, List<int> tris, List<Vector3> faceNormals,
-            List<Vector3> worldPos, int self, float touch)
+        static int BendAlongTouching(Renderer r, Mesh mesh, Vector3[] dirs, TriangleGrid grid, List<int> tris,
+            List<Vector3> faceNormals, List<Vector3> worldPos, int self, float touch)
         {
-            float[] mask;
-            int[] t;
+            int bent = 0;
             using (var am = new AvatarMesh(r, mesh))
             {
                 am.Refresh(true);
                 var wv = am.WorldVertices;
-                t = am.Triangles;
-                mask = new float[wv.Length];
+                var posed = am.Baked;
+                var nrm = new List<Vector3>(); posed.GetNormals(nrm);
+                var tan = new List<Vector4>(); posed.GetTangents(tan);
+                int n = Mathf.Min(wv.Length, dirs.Length);
+                if (nrm.Count < n || tan.Count < n) return 0;
+                var m = am.Matrix;
                 float reach = Mathf.Max(touch * 2f, k_MaxDepth);
-                for (int i = 0; i < wv.Length; i++)
+
+                for (int i = 0; i < n; i++)
                 {
                     var p = wv[i];
-                    if (!grid.Nearest(p, out int tri, out var bary, out float dist, self, reach)) continue;
-                    if (dist > reach) continue;
+                    if (!grid.Nearest(p, out int tri, out var bary, out float dist, self, reach) || dist > reach) continue;
                     var q = worldPos[tris[tri * 3]] * bary.x + worldPos[tris[tri * 3 + 1]] * bary.y + worldPos[tris[tri * 3 + 2]] * bary.z;
-                    float signed = Vector3.Dot(p - q, faceNormals[tri]) < 0f ? -dist : dist;   // negative: behind (inside) it
-                    float m;
-                    if (signed < -k_MaxDepth) m = 0f;
-                    else if (signed <= touch) m = 1f;
-                    else m = 1f - Mathf.Clamp01((signed - touch) / touch);
-                    mask[i] = m;
-                }
-            }
+                    var up = faceNormals[tri];
+                    float signed = Vector3.Dot(p - q, up) < 0f ? -dist : dist;   // negative: inside it
+                    float near;
+                    if (signed < -k_MaxDepth) continue;
+                    if (signed <= touch) near = 1f;
+                    else near = 1f - Mathf.Clamp01((signed - touch) / touch);
+                    if (near <= 0f) continue;
 
-            // Spread one ring (half strength) along the mesh, across split vertices too.
-            var pos = new List<Vector3>();
-            mesh.GetVertices(pos);
-            int n = mask.Length;
-            var weld = new int[n];
-            var ids = new Dictionary<Vector3Int, int>();
-            for (int i = 0; i < n; i++)
-            {
-                var p = pos[i];
-                var key = new Vector3Int(Mathf.RoundToInt(p.x * 1e4f), Mathf.RoundToInt(p.y * 1e4f), Mathf.RoundToInt(p.z * 1e4f));
-                if (!ids.TryGetValue(key, out int id)) { id = ids.Count; ids[key] = id; }
-                weld[i] = id;
-            }
-            var spot = new float[ids.Count];
-            for (int i = 0; i < n; i++) spot[weld[i]] = Mathf.Max(spot[weld[i]], mask[i]);
-            var grown = (float[])spot.Clone();
-            for (int i = 0; i + 2 < t.Length; i += 3)
-                for (int e = 0; e < 3; e++)
-                {
-                    int a = weld[t[i + e]], b = weld[t[i + (e + 1) % 3]];
-                    grown[a] = Mathf.Max(grown[a], spot[b] * 0.5f);
-                    grown[b] = Mathf.Max(grown[b], spot[a] * 0.5f);
+                    // The vertex's frame in the current pose, the same way the shader builds it.
+                    var N = m.MultiplyVector(nrm[i]).normalized;
+                    var T = m.MultiplyVector(new Vector3(tan[i].x, tan[i].y, tan[i].z)).normalized;
+                    var B = Vector3.Cross(N, T).normalized * (tan[i].w < 0f ? -1f : 1f);
+                    var d = dirs[i];
+                    var world = (d.x * T + d.y * B + d.z * N).normalized;
+
+                    // Facing away from the surface already (lying flat on it): the outline shows as it is.
+                    float facing = Vector3.Dot(world, up);
+                    if (facing >= 0.7f) continue;
+                    var along = world - up * facing;
+                    if (along.sqrMagnitude < 0.09f) continue;   // pointing straight into it: no side to bend towards
+                    along.Normalize();
+                    // Mostly along the surface, lifted off it enough to stay in front of it.
+                    var target = along * 0.75f + up * 0.75f;
+                    float amount = near * Mathf.Clamp01((0.7f - facing) / 0.7f);
+                    var result = Vector3.Lerp(world, target, amount);
+
+                    dirs[i] = ToShaderTangentSpace(result, N, new Vector4(T.x, T.y, T.z, tan[i].w));
+                    bent++;
                 }
-            for (int i = 0; i < n; i++) mask[i] = grown[weld[i]];
-            return mask;
+            }
+            return bent;
         }
 
         // ------------------------------------------------------------------ helpers
