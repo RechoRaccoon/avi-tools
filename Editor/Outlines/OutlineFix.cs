@@ -14,8 +14,8 @@ namespace AviTools
     /// Poiyomi's "Vertex Color Normals" to read it:
     /// <list type="bullet">
     /// <item>Smoothed normals, so hard edges (a bell's rim, any low-poly piece) no longer split the outline open.</item>
-    /// <item>Where the mesh touches or sinks into another mesh (a scarf's hem on the body), the outline is bent to run
-    /// along that surface instead of into it, so it isn't hidden there. Its width stays the material's own.</item>
+    /// <item>Where the mesh meets another surface (a scarf sinking into the body, a bell's ring on the bell), lines the
+    /// hull can't draw are added as strips in a child object (see <see cref="OutlineLines"/>).</item>
     /// </list>
     /// Other meshes of the avatar sharing an outlined material are baked too, since a material that reads vertex
     /// colors as normals would draw a broken outline on a mesh without them.
@@ -255,34 +255,19 @@ namespace AviTools
             {
                 // ---- every visible surface of the avatar in its current pose, to find where meshes touch
                 EditorUtility.DisplayProgressBar(k_Title, "Reading the avatar", 0f);
-                var worldPos = new List<Vector3>();
-                var worldTris = new List<int>();
-                var owner = new List<int>();
-                var ownerOf = new Dictionary<Renderer, int>();
-                var faceNormals = new List<Vector3>();
+                var scene = new OutlineLines.Scene();
                 foreach (var r in avatar.GetComponentsInChildren<Renderer>(false))
                 {
                     var mesh = MeshOf(r);
-                    if (mesh == null || !r.enabled) continue;
+                    if (mesh == null || !r.enabled || r.name.EndsWith(OutlineLines.k_Suffix)) continue;
                     if (!(r is SkinnedMeshRenderer) && !(r is MeshRenderer)) continue;
-                    int id = ownerOf.Count;
-                    ownerOf[r] = id;
                     using (var am = new AvatarMesh(r, mesh))
                     {
                         am.Refresh(true);
-                        int baseV = worldPos.Count;
-                        worldPos.AddRange(am.WorldVertices);
-                        var t = am.Triangles;
-                        for (int i = 0; i + 2 < t.Length; i += 3)
-                        {
-                            worldTris.Add(baseV + t[i]); worldTris.Add(baseV + t[i + 1]); worldTris.Add(baseV + t[i + 2]);
-                            owner.Add(id);
-                            var a = am.WorldVertices[t[i]]; var b = am.WorldVertices[t[i + 1]]; var c = am.WorldVertices[t[i + 2]];
-                            faceNormals.Add(Vector3.Cross(b - a, c - a).normalized);
-                        }
+                        scene.Add(r, am);
                     }
                 }
-                TriangleGrid grid = worldTris.Count > 0 ? new TriangleGrid(worldPos, worldTris, owner.ToArray()) : null;
+                scene.Finish();
 
                 string folder = ProjectIO.EnsureFolder(k_Folder);
                 for (int k = 0; k < todo.Count; k++)
@@ -295,10 +280,6 @@ namespace AviTools
 
                     var dirs = SmoothDirections(original);
                     if (dirs == null) continue;
-                    int bent = 0;
-                    if (grid != null && pullOver.Contains(r) && ownerOf.TryGetValue(r, out int self))
-                        bent = BendAlongTouching(r, current, dirs, grid, worldTris, faceNormals, worldPos, self, touch);
-
                     var built = Bake(original, dirs);
                     if (built == null) continue;
 
@@ -319,7 +300,7 @@ namespace AviTools
                         SetMesh(r, AssetDatabase.LoadAssetAtPath<Mesh>(path));
                     }
                     done.Add(r.name);
-                    if (bent > 0) touching.Add(r.name);
+                    if (pullOver.Contains(r) && OutlineLines.Build(r, MeshOf(r), scene, folder, touch, k_MaxDepth) > 0) touching.Add(r.name);
                 }
 
                 foreach (var m in materials)
@@ -346,7 +327,7 @@ namespace AviTools
             ok = true;
 
             string msg = "Fixed the outlines of " + string.Join(", ", done) + ".";
-            if (touching.Count > 0) msg += " Bent along the body where they touch it: " + string.Join(", ", touching) + ".";
+            if (touching.Count > 0) msg += " Added outline lines where they meet other surfaces: " + string.Join(", ", touching) + ".";
             var skipped = parts.FindAll(p => p.problem != null);
             foreach (var s in skipped) msg += "\nSkipped " + s.name + ": " + s.problem + ".";
             return msg;
@@ -480,68 +461,6 @@ namespace AviTools
             float y = Vector3.Dot(dir, Vector3.Cross(N, T)) / det;
             float z = Vector3.Dot(dir, Vector3.Cross(T, B)) / det;
             return new Vector3(x, y, z);
-        }
-
-        // ------------------------------------------------------------------ where a mesh touches the others
-
-        /// <summary>
-        /// Where the mesh touches or sinks into another visible mesh (a scarf's hem on the body), an outline pushed
-        /// along the mesh's own normal goes into that surface and is hidden. There the outline is bent to run along
-        /// the surface it touches instead, lifted just above it, so it shows as a line on top of it at the outline's
-        /// normal width, from every angle and distance. Works in the current pose. Returns how many vertices bent.
-        /// </summary>
-        static int BendAlongTouching(Renderer r, Mesh mesh, Vector3[] dirs, TriangleGrid grid, List<int> tris,
-            List<Vector3> faceNormals, List<Vector3> worldPos, int self, float touch)
-        {
-            int bent = 0;
-            using (var am = new AvatarMesh(r, mesh))
-            {
-                am.Refresh(true);
-                var wv = am.WorldVertices;
-                var posed = am.Baked;
-                var nrm = new List<Vector3>(); posed.GetNormals(nrm);
-                var tan = new List<Vector4>(); posed.GetTangents(tan);
-                int n = Mathf.Min(wv.Length, dirs.Length);
-                if (nrm.Count < n || tan.Count < n) return 0;
-                var m = am.Matrix;
-                float reach = Mathf.Max(touch * 2f, k_MaxDepth);
-
-                for (int i = 0; i < n; i++)
-                {
-                    var p = wv[i];
-                    if (!grid.Nearest(p, out int tri, out var bary, out float dist, self, reach) || dist > reach) continue;
-                    var q = worldPos[tris[tri * 3]] * bary.x + worldPos[tris[tri * 3 + 1]] * bary.y + worldPos[tris[tri * 3 + 2]] * bary.z;
-                    var up = faceNormals[tri];
-                    float signed = Vector3.Dot(p - q, up) < 0f ? -dist : dist;   // negative: inside it
-                    float near;
-                    if (signed < -k_MaxDepth) continue;
-                    if (signed <= touch) near = 1f;
-                    else near = 1f - Mathf.Clamp01((signed - touch) / touch);
-                    if (near <= 0f) continue;
-
-                    // The vertex's frame in the current pose, the same way the shader builds it.
-                    var N = m.MultiplyVector(nrm[i]).normalized;
-                    var T = m.MultiplyVector(new Vector3(tan[i].x, tan[i].y, tan[i].z)).normalized;
-                    var B = Vector3.Cross(N, T).normalized * (tan[i].w < 0f ? -1f : 1f);
-                    var d = dirs[i];
-                    var world = (d.x * T + d.y * B + d.z * N).normalized;
-
-                    // Facing away from the surface already (lying flat on it): the outline shows as it is.
-                    float facing = Vector3.Dot(world, up);
-                    if (facing >= 0.7f) continue;
-                    var along = world - up * facing;
-                    if (along.sqrMagnitude < 0.09f) continue;   // pointing straight into it: no side to bend towards
-                    along.Normalize();
-                    // Mostly along the surface, lifted off it enough to stay in front of it.
-                    var target = along * 0.75f + up * 0.75f;
-                    float amount = near * Mathf.Clamp01((0.7f - facing) / 0.7f);
-                    var result = Vector3.Lerp(world, target, amount);
-
-                    dirs[i] = ToShaderTangentSpace(result, N, new Vector4(T.x, T.y, T.z, tan[i].w));
-                    bent++;
-                }
-            }
-            return bent;
         }
 
         // ------------------------------------------------------------------ helpers
