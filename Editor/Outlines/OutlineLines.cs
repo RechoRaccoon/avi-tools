@@ -217,7 +217,7 @@ namespace AviTools
             // Overlap the neighbours a little so the joints between strips don't show gaps.
             p0 -= dir * (w * 0.4f);
             p1 += dir * (w * 0.4f);
-            float lift = Mathf.Max(0.0006f, w * 0.15f);
+            float lift = Mathf.Max(0.001f, w * 0.25f);
             if (!scene.Surface(p0, piece, reach, out var q0, out var n0, out _)) return;
             if (!scene.Surface(p1, piece, reach, out var q1, out var n1, out _)) return;
             var n = (n0 + n1).normalized;
@@ -361,17 +361,21 @@ namespace AviTools
             }
         }
 
-        /// <summary>A flat material in the outline's color (one per color, reused).</summary>
+        /// <summary>A flat, two-sided material in the outline's color (one per color, reused).</summary>
         static Material LineMaterial(Material look, string folder)
         {
             var color = look.HasProperty("_LineColor") ? look.GetColor("_LineColor") : Color.black;
             color.a = 1f;
             string path = folder + "/Outline Line " + ColorUtility.ToHtmlStringRGB(color) + ".mat";
+            var shader = Shader.Find("AviTools/Outline Line") ?? Shader.Find("Unlit/Color");
             var existing = AssetDatabase.LoadAssetAtPath<Material>(path);
-            if (existing != null) return existing;
-            var mat = new Material(Shader.Find("Unlit/Color")) { name = "Outline Line " + ColorUtility.ToHtmlStringRGB(color) };
+            if (existing != null)
+            {
+                if (existing.shader != shader) { existing.shader = shader; existing.color = color; EditorUtility.SetDirty(existing); }
+                return existing;
+            }
+            var mat = new Material(shader) { name = "Outline Line " + ColorUtility.ToHtmlStringRGB(color) };
             mat.color = color;
-            mat.renderQueue = 2001;   // just after the surfaces it lies on
             AssetDatabase.CreateAsset(mat, path);
             return mat;
         }
