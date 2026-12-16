@@ -288,13 +288,14 @@ namespace AviTools
                     {
                         Undo.RecordObject(current, k_Title);
                         EditorUtility.CopySerialized(built, current);
-                        current.name = built.name;
+                        current.name = System.IO.Path.GetFileNameWithoutExtension(AssetDatabase.GetAssetPath(current));   // Unity warns when it differs
                         Object.DestroyImmediate(built);
                         EditorUtility.SetDirty(current);
                     }
                     else
                     {
                         string path = AssetDatabase.GenerateUniqueAssetPath(folder + "/" + ProjectIO.Safe(avatar.name + " " + r.name) + ".asset");
+                        built.name = System.IO.Path.GetFileNameWithoutExtension(path);
                         AssetDatabase.CreateAsset(built, path);
                         Remember(built, original);
                         SetMesh(r, AssetDatabase.LoadAssetAtPath<Mesh>(path));

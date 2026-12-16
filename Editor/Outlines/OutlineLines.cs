@@ -399,7 +399,7 @@ namespace AviTools
             bool isNew = mesh == null;
             if (isNew) mesh = new Mesh();
             else mesh.Clear();
-            mesh.name = r.name + " outline lines";
+            mesh.name = System.IO.Path.GetFileNameWithoutExtension(path);   // Unity warns when it differs from the file name
             mesh.indexFormat = verts.Count > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16;
             mesh.SetVertices(verts);
             mesh.subMeshCount = looks.Count;
