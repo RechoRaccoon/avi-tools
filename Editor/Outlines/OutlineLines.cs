@@ -91,6 +91,10 @@ namespace AviTools
             public Vector3 a, b, c, d;   // world, posed
             public int va, vb;           // mesh vertices whose bones the strip follows
             public Material look;
+            // The line itself, before it was widened: for joining up gaps.
+            public Vector3 end0, end1, side;
+            public int v0, v1, piece;
+            public float w;
         }
 
         /// <summary>Builds (or rebuilds) the line object for <paramref name="r"/>. Returns how many strips it has.</summary>
@@ -190,6 +194,7 @@ namespace AviTools
                     }
                 }
             }
+            JoinGaps(strips, scene, reach);
             if (strips.Count == 0) return 0;
             MakeObject(r, mesh, strips, wv, folder);
             return strips.Count;
@@ -236,10 +241,81 @@ namespace AviTools
                 d = Onto(q0 + side * w, n0),
                 va = v0, vb = v1,
                 look = look,
+                end0 = p0 + dir * (w * 0.4f), end1 = p1 - dir * (w * 0.4f), side = side,
+                v0 = v0, v1 = v1, piece = piece, w = w,
             };
             // Front faces point away from the surface.
             if (Vector3.Dot(Vector3.Cross(s.b - s.a, s.d - s.a), n) < 0f) { (s.a, s.b) = (s.b, s.a); (s.c, s.d) = (s.d, s.c); (s.va, s.vb) = (s.vb, s.va); }
             strips.Add(s);
+        }
+
+        /// <summary>
+        /// Where the clothing hovers just above the surface for a moment instead of sinking into it, the line breaks
+        /// off and starts again a little further on. Loose ends that face each other across a short gap are joined.
+        /// </summary>
+        static void JoinGaps(List<Strip> strips, Scene scene, float reach)
+        {
+            const float k_Gap = 0.04f;   // metres
+            var ends = new List<(Vector3 p, Vector3 outward, int strip, bool first)>();
+            for (int i = 0; i < strips.Count; i++)
+            {
+                var s = strips[i];
+                var along = s.end1 - s.end0;
+                if (along.sqrMagnitude < 1e-12f) continue;
+                along.Normalize();
+                ends.Add((s.end0, -along, i, true));
+                ends.Add((s.end1, along, i, false));
+            }
+            // Loose ends: no other line ends at the same spot.
+            var grid = new Dictionary<Vector3Int, List<int>>();
+            Vector3Int Cell(Vector3 p, float size) => new Vector3Int(Mathf.FloorToInt(p.x / size), Mathf.FloorToInt(p.y / size), Mathf.FloorToInt(p.z / size));
+            for (int i = 0; i < ends.Count; i++)
+            {
+                var c = Cell(ends[i].p, k_Gap);
+                if (!grid.TryGetValue(c, out var l)) grid[c] = l = new List<int>();
+                l.Add(i);
+            }
+            IEnumerable<int> Near(Vector3 p)
+            {
+                var c = Cell(p, k_Gap);
+                for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
+                    if (grid.TryGetValue(new Vector3Int(c.x + x, c.y + y, c.z + z), out var l)) foreach (int j in l) yield return j;
+            }
+            var loose = new bool[ends.Count];
+            for (int i = 0; i < ends.Count; i++)
+            {
+                loose[i] = true;
+                foreach (int j in Near(ends[i].p))
+                    if (j != i && ends[j].strip != ends[i].strip && (ends[j].p - ends[i].p).sqrMagnitude < 1e-6f) { loose[i] = false; break; }
+            }
+            var used = new bool[ends.Count];
+            for (int i = 0; i < ends.Count; i++)
+            {
+                if (!loose[i] || used[i]) continue;
+                var e = ends[i];
+                int best = -1;
+                float bestD = k_Gap;
+                foreach (int j in Near(e.p))
+                {
+                    if (j == i || !loose[j] || used[j] || ends[j].strip == e.strip) continue;
+                    var gap = ends[j].p - e.p;
+                    float d = gap.magnitude;
+                    if (d >= bestD || d < 1e-4f) continue;
+                    var dir = gap / d;
+                    // Both lines must head towards each other, roughly in line.
+                    if (Vector3.Dot(e.outward, dir) < 0.5f || Vector3.Dot(ends[j].outward, -dir) < 0.5f) continue;
+                    best = j; bestD = d;
+                }
+                if (best < 0) continue;
+                used[i] = used[best] = true;
+                var sa = strips[e.strip];
+                var sb = strips[ends[best].strip];
+                int va = e.first ? sa.v0 : sa.v1;
+                int vb = ends[best].first ? sb.v0 : sb.v1;
+                var mid = (e.p + ends[best].p) * 0.5f;
+                var towards = mid + (sa.side + sb.side).normalized * 0.01f;
+                AddStrip(strips, scene, sa.piece, e.p, ends[best].p, towards, Mathf.Max(sa.w, sb.w), reach, va, vb, sa.look);
+            }
         }
 
         static Material Look(AvatarMesh am, int triangle)
