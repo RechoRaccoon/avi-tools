@@ -18,7 +18,7 @@ namespace AviTools
         static GameObject s_LastMeasured;
 
         readonly Label m_Name;
-        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Fbx, m_Variant, m_Outlines, m_FixOutlines;
+        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Fbx, m_Variant, m_Outlines;
         readonly Toggle m_SdkSteps;
         readonly VisualElement m_Size, m_Stats, m_Bones;
         readonly Label m_Overall, m_BonesHeader;
@@ -48,9 +48,6 @@ namespace AviTools
             m_Outlines = WideButton("Add Quest Outlines", "Adds outlines to the Name/Quest avatar matching the outline width and color of the Name/PC avatar's materials, the same way Create Quest Compatible Variant does. Nothing else is converted. Running it again replaces the outlines.",
                 () => { if (AvatarSession.Avatar != null) { QuestVariant.AddOutlines(AvatarSession.Avatar.gameObject); Schedule(); } });
             Add(m_Outlines);
-            m_FixOutlines = WideButton("Fix Outlines (Poiyomi)", "Makes Poiyomi outlines whole: smooths them over hard edges (no more broken or hollow-looking outlines on pieces like a bell), and draws them over the body where clothing touches or clips into it, so every angle has a full outline. Works on copies of the meshes; the originals can be put back.",
-                () => OutlineFixWindow.Open(AvatarSession.Avatar));
-            Add(m_FixOutlines);
             m_Blender = WideButton("Open in Blender", "Opens Blender with a new scene holding this avatar: meshes, armature, blend shapes and textures, set up with Blender materials. Clothing linked with VRCFury Armature Link sits on the avatar's own bones. Objects hidden in Unity stay hidden. Nothing in Unity changes.",
                 () => { if (AvatarSession.Avatar != null) BlenderBridge.Open(AvatarSession.Avatar.gameObject); });
             Add(m_Blender);
@@ -149,7 +146,6 @@ namespace AviTools
             m_Name.text = avatar != null ? avatar.name : "Pick an avatar in the Scene view or Hierarchy";
             m_Blender.SetEnabled(avatar != null);
             m_Fbx.SetEnabled(avatar != null);
-            m_FixOutlines.SetEnabled(avatar != null);
             m_Variant.SetEnabled(avatar != null);
             m_Variant.style.display = avatar != null && avatar.name.EndsWith("/Quest", StringComparison.OrdinalIgnoreCase) ? DisplayStyle.None : DisplayStyle.Flex;
             m_Outlines.style.display = avatar != null && (avatar.name.EndsWith("/Quest", StringComparison.OrdinalIgnoreCase) || avatar.name.EndsWith("/PC", StringComparison.OrdinalIgnoreCase)) ? DisplayStyle.Flex : DisplayStyle.None;

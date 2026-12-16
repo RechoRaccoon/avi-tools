@@ -39,6 +39,91 @@ namespace AviTools
             public int vertices;
         }
 
+        const string k_Menu = "GameObject/Fix Outlines";
+        const float k_Touch = 0.008f;   // metres: this close to another surface counts as touching it
+        const float k_Pull = 5f;        // Poiyomi Outline Z Offset strength for the touching parts
+
+        [MenuItem(k_Menu, false, 2)]
+        static void Menu(MenuCommand cmd)
+        {
+            // A context-menu command runs once per selected object: only act once.
+            if (cmd.context != null && Selection.gameObjects.Length > 1 && cmd.context != Selection.activeGameObject) return;
+            var picked = new List<GameObject>(Selection.gameObjects);
+            if (picked.Count == 0 && cmd.context is GameObject go) picked.Add(go);
+            Fix(picked);
+        }
+
+        [MenuItem(k_Menu, true)]
+        static bool MenuValid()
+        {
+            foreach (var go in Selection.gameObjects)
+                if (!EditorUtility.IsPersistent(go)) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Fixes the outlines of the picked objects and everything under them. Other meshes of the avatar that share
+        /// an outlined material with them are baked too (without drawing over anything), or their outline would break.
+        /// </summary>
+        public static void Fix(List<GameObject> picked)
+        {
+            if (Application.isPlaying) return;
+            var byAvatar = new Dictionary<Transform, List<GameObject>>();
+            foreach (var go in picked)
+            {
+                if (go == null || EditorUtility.IsPersistent(go)) continue;
+                var avatar = AvatarSession.FindAvatarRoot(go.transform);
+                if (!byAvatar.TryGetValue(avatar, out var list)) byAvatar[avatar] = list = new List<GameObject>();
+                list.Add(go);
+            }
+
+            var fixedNames = new List<string>();
+            var problems = new List<string>();
+            foreach (var kv in byAvatar)
+            {
+                var avatar = kv.Key;
+                var selected = new HashSet<Renderer>();
+                var direct = new HashSet<Renderer>();
+                foreach (var go in kv.Value)
+                {
+                    foreach (var r in go.GetComponentsInChildren<Renderer>(true)) selected.Add(r);
+                    if (go.TryGetComponent(out Renderer own)) direct.Add(own);
+                }
+                var all = Find(avatar);
+                var wanted = new HashSet<Material>();
+                foreach (var p in all)
+                    if (selected.Contains(p.renderer))
+                        foreach (var m in p.renderer.sharedMaterials) if (IsOutlined(m)) wanted.Add(m);
+                var todo = all.FindAll(p =>
+                {
+                    if (selected.Contains(p.renderer)) return true;
+                    foreach (var m in p.renderer.sharedMaterials) if (wanted.Contains(m)) return true;
+                    return false;
+                });
+                if (todo.Count == 0) continue;
+
+                // The body's outline isn't drawn over what rests on it, unless the body itself was picked.
+                var pullOver = new HashSet<Renderer>();
+                foreach (var p in todo)
+                    if (selected.Contains(p.renderer) && (!p.isBody || direct.Contains(p.renderer))) pullOver.Add(p.renderer);
+
+                string msg = Run(avatar, todo, pullOver, k_Touch, k_Pull, out bool ok);
+                Debug.Log("Avi Tools: " + msg, avatar);
+                if (!ok) { problems.Add(msg); continue; }
+                foreach (var p in todo)
+                    if (selected.Contains(p.renderer))
+                    {
+                        if (p.problem != null) problems.Add("Skipped " + p.name + ": " + p.problem + ".");
+                        else fixedNames.Add(p.name);
+                    }
+            }
+
+            if (fixedNames.Count == 0 && problems.Count == 0) problems.Add("Nothing here uses a Poiyomi material with outlines turned on.");
+            if (problems.Count > 0) EditorUtility.DisplayDialog(k_Title, string.Join("\n\n", problems), "OK");
+            if (fixedNames.Count > 0 && SceneView.lastActiveSceneView != null)
+                SceneView.lastActiveSceneView.ShowNotification(new GUIContent("Outlines fixed: " + string.Join(", ", fixedNames)), 3f);
+        }
+
         // ------------------------------------------------------------------ finding what to fix
 
         static Mesh MeshOf(Renderer r) =>
@@ -108,7 +193,6 @@ namespace AviTools
                     fixedAlready = OriginalOf(mesh) != null,
                 };
                 if (uses != null) p.problem = "its material uses vertex colors for its " + uses + ", so they can't hold outline data";
-                else if (!mesh.isReadable) p.problem = "its mesh isn't readable (turn on Read/Write in the model's import settings)";
                 parts.Add(p);
                 if (r is SkinnedMeshRenderer && mesh.vertexCount > most) { most = mesh.vertexCount; biggest = p; }
             }
@@ -149,8 +233,9 @@ namespace AviTools
         /// <param name="pullOver">Renderers whose outline is drawn over the surfaces it touches or sinks into.</param>
         /// <param name="touch">How close (metres) to another surface counts as touching it.</param>
         /// <param name="pull">Outline Z Offset strength (Poiyomi units) for the touching parts.</param>
-        public static string Run(Transform avatar, List<Part> parts, HashSet<Renderer> pullOver, float touch, float pull)
+        public static string Run(Transform avatar, List<Part> parts, HashSet<Renderer> pullOver, float touch, float pull, out bool ok)
         {
+            ok = false;
             var todo = parts.FindAll(p => p.problem == null && p.renderer != null);
             if (todo.Count == 0) return "Nothing to fix: no outlined Poiyomi mesh that can be changed.";
 
@@ -182,7 +267,7 @@ namespace AviTools
                 foreach (var r in avatar.GetComponentsInChildren<Renderer>(false))
                 {
                     var mesh = MeshOf(r);
-                    if (mesh == null || !r.enabled || !mesh.isReadable) continue;
+                    if (mesh == null || !r.enabled) continue;
                     if (!(r is SkinnedMeshRenderer) && !(r is MeshRenderer)) continue;
                     int id = ownerOf.Count;
                     ownerOf[r] = id;
@@ -257,59 +342,13 @@ namespace AviTools
                 Undo.CollapseUndoOperations(group);
             }
             AvatarSession.MarkDirty();
+            ok = true;
 
             string msg = "Fixed the outlines of " + string.Join(", ", done) + ".";
             if (touching.Count > 0) msg += " Drawn over where they touch: " + string.Join(", ", touching) + ".";
             var skipped = parts.FindAll(p => p.problem != null);
             foreach (var s in skipped) msg += "\nSkipped " + s.name + ": " + s.problem + ".";
             return msg;
-        }
-
-        /// <summary>Sets how far the touching parts of the outline are pulled towards the camera, live.</summary>
-        public static void SetPull(List<Part> parts, float pull)
-        {
-            var seen = new HashSet<Material>();
-            foreach (var p in parts)
-            {
-                if (p.renderer == null || OriginalOf(MeshOf(p.renderer)) == null) continue;
-                foreach (var m in p.renderer.sharedMaterials)
-                    if (IsOutlined(m) && seen.Add(m) && m.HasProperty("_Offset_Z") && !IsLocked(m))
-                    {
-                        Undo.RecordObject(m, "Outline pull");
-                        m.SetFloat("_Offset_Z", -pull);
-                        EditorUtility.SetDirty(m);
-                    }
-            }
-        }
-
-        /// <summary>Puts the original meshes back and turns the materials' vertex color outline settings off.</summary>
-        public static string Restore(List<Part> parts)
-        {
-            Undo.SetCurrentGroupName("Put back original meshes");
-            int group = Undo.GetCurrentGroup();
-            var done = new List<string>();
-            var materials = new HashSet<Material>();
-            foreach (var p in parts)
-            {
-                if (p.renderer == null) continue;
-                var original = OriginalOf(MeshOf(p.renderer));
-                if (original == null) continue;
-                SetMesh(p.renderer, original);
-                done.Add(p.renderer.name);
-                foreach (var m in p.renderer.sharedMaterials) if (IsOutlined(m)) materials.Add(m);
-            }
-            foreach (var m in materials)
-            {
-                if (IsLocked(m)) continue;
-                Undo.RecordObject(m, "Put back original meshes");
-                m.SetFloat("_OutlineUseVertexColorNormals", 0f);
-                if (m.HasProperty("_OutlineZOffsetVertexColor")) m.SetFloat("_OutlineZOffsetVertexColor", 0f);
-                if (m.HasProperty("_Offset_Z")) m.SetFloat("_Offset_Z", 0f);
-                EditorUtility.SetDirty(m);
-            }
-            Undo.CollapseUndoOperations(group);
-            AvatarSession.MarkDirty();
-            return done.Count == 0 ? "Nothing to put back." : "Put back the original meshes of " + string.Join(", ", done) + ".";
         }
 
         // ------------------------------------------------------------------ baking
