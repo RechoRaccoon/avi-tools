@@ -809,7 +809,7 @@ namespace AviTools
             return true;
         }
 
-        /// <summary>Every transform a VRChat PhysBone moves (below each PhysBone's root, minus its ignored branches).</summary>
+        /// <summary>Every transform a VRChat PhysBone moves: each PhysBone's root and everything below it, minus its ignored branches.</summary>
         static HashSet<Transform> PhysBoneDriven(Transform avatar)
         {
             var set = new HashSet<Transform>();
@@ -822,6 +822,8 @@ namespace AviTools
                 var ignore = new HashSet<Transform>();
                 if (type.GetField("ignoreTransforms")?.GetValue(mb) is System.Collections.IEnumerable list)
                     foreach (var o in list) if (o is Transform it && it != null) ignore.Add(it);
+                // PhysBones turn their root bone too, so a constraint there would hold the whole chain still.
+                set.Add(root);
                 void Walk(Transform t)
                 {
                     for (int i = 0; i < t.childCount; i++)
