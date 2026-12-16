@@ -392,25 +392,23 @@ namespace AviTools
                 list.Add(b0); list.Add(b0 + 2); list.Add(b0 + 3);
             }
 
-            var mesh = new Mesh { name = r.name + " outline lines" };
-            if (verts.Count > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            // One lines mesh per renderer, refilled in place when run again (cleared first: copying a mesh of another
+            // size over it leaves the renderer with a stale vertex layout).
+            string path = folder + "/" + ProjectIO.Safe(r.transform.root.name + " " + r.name) + " lines.asset";
+            var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(path);
+            bool isNew = mesh == null;
+            if (isNew) mesh = new Mesh();
+            else mesh.Clear();
+            mesh.name = r.name + " outline lines";
+            mesh.indexFormat = verts.Count > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16;
             mesh.SetVertices(verts);
             mesh.subMeshCount = looks.Count;
             for (int i = 0; i < looks.Count; i++) mesh.SetTriangles(perLook[i], i);
             mesh.RecalculateNormals();
             if (skinned) { mesh.boneWeights = bw4.ToArray(); mesh.bindposes = bindposes; }
             mesh.RecalculateBounds();
-            // One lines mesh per renderer, updated in place when run again.
-            string path = folder + "/" + ProjectIO.Safe(r.transform.root.name + " " + r.name) + " lines.asset";
-            var old = AssetDatabase.LoadAssetAtPath<Mesh>(path);
-            if (old != null)
-            {
-                EditorUtility.CopySerialized(mesh, old);
-                Object.DestroyImmediate(mesh);
-                mesh = old;
-                EditorUtility.SetDirty(mesh);
-            }
-            else AssetDatabase.CreateAsset(mesh, path);
+            if (isNew) AssetDatabase.CreateAsset(mesh, path);
+            else EditorUtility.SetDirty(mesh);
             foreach (var look in looks) lineMaterials.Add(LineMaterial(look, folder));
 
             var go = new GameObject(NameFor(r));
