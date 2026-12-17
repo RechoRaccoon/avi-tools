@@ -15,6 +15,8 @@ namespace AviTools
     static class OutlineLines
     {
         public const string k_Suffix = " (Outline Lines)";
+        const float k_RimReach = 0.015f;    // metres: a rim or hem this close to another surface rests on it
+        const float k_CoverCheck = 0.02f;   // metres: the piece this close above a strip hides it
 
         /// <summary>Every visible surface of the avatar in its current pose, split into connected pieces.</summary>
         public sealed class Scene
@@ -113,6 +115,7 @@ namespace AviTools
 
                 // Signed distance of every vertex to the nearest other piece (NaN: nothing near).
                 var f = new float[wv.Length];
+                var fN = new Vector3[wv.Length];   // the other surface's normal there
                 var fPiece = new int[wv.Length];
                 for (int i = 0; i < f.Length; i++) f[i] = float.NaN;
                 for (int k = 0; k < t.Length / 3; k++)
@@ -123,7 +126,7 @@ namespace AviTools
                         int v = t[k * 3 + e];
                         if (!float.IsNaN(f[v]) && fPiece[v] == piece) continue;
                         fPiece[v] = piece;
-                        f[v] = scene.Surface(wv[v], piece, reach, out _, out _, out float s) ? s : float.NaN;
+                        f[v] = scene.Surface(wv[v], piece, reach, out _, out fN[v], out float s) ? s : float.NaN;
                     }
                 }
 
@@ -145,6 +148,14 @@ namespace AviTools
                         long key = EdgeKey(t[i + e], t[i + (e + 1) % 3]);
                         edgeUse[key] = edgeUse.TryGetValue(key, out int c) ? c + 1 : 1;
                     }
+
+                // The mesh's own normals in the current pose.
+                var nW = new Vector3[wv.Length];
+                {
+                    var raw = new List<Vector3>();
+                    am.Baked.GetNormals(raw);
+                    for (int i = 0; i < nW.Length && i < raw.Count; i++) nW[i] = am.Matrix.MultiplyVector(raw[i]).normalized;
+                }
 
                 for (int k = 0; k < t.Length / 3; k++)
                 {
@@ -179,13 +190,39 @@ namespace AviTools
                         }
                     }
 
+                    // ---- the rim of a piece resting on another surface: where its normal turns from facing away from that
+                    // surface to facing into it (the bottom edge of a scarf with some thickness lying on the body)
+                    if (!float.IsNaN(f0) && !float.IsNaN(f1) && !float.IsNaN(f2)
+                        && Mathf.Max(f0, Mathf.Max(f1, f2)) <= k_RimReach && Mathf.Min(f0, Mathf.Min(f1, f2)) >= -k_RimReach)
+                    {
+                        float g0 = Vector3.Dot(nW[i0], fN[i0]), g1 = Vector3.Dot(nW[i1], fN[i1]), g2 = Vector3.Dot(nW[i2], fN[i2]);
+                        var rim = new List<(Vector3 p, int v)>(2);
+                        void RimEdge(int a, int b, float ga, float gb)
+                        {
+                            if ((ga < 0f) == (gb < 0f)) return;
+                            float u = ga / (ga - gb);
+                            rim.Add((Vector3.Lerp(wv[a], wv[b], u), u < 0.5f ? a : b));
+                        }
+                        RimEdge(i0, i1, g0, g1); RimEdge(i1, i2, g1, g2); RimEdge(i2, i0, g2, g0);
+                        if (rim.Count == 2)
+                        {
+                            // Outwards: the way the rim faces, along the surface it rests on.
+                            var up = (fN[i0] + fN[i1] + fN[i2]).normalized;
+                            var facing = nW[i0] + nW[i1] + nW[i2];
+                            facing -= up * Vector3.Dot(facing, up);
+                            var mid = (rim[0].p + rim[1].p) * 0.5f;
+                            if (facing.sqrMagnitude > 1e-8f && SmallerSide(scene, r, piece, mid))
+                                AddStrip(strips, scene, piece, rim[0].p, rim[1].p, mid + facing.normalized * 0.01f, w, reach, rim[0].v, rim[1].v, look);
+                        }
+                    }
+
                     // ---- an open hem lying on another surface
                     for (int e = 0; e < 3; e++)
                     {
                         int a = t[k * 3 + e], b = t[k * 3 + (e + 1) % 3], c = t[k * 3 + (e + 2) % 3];
                         if (edgeUse[EdgeKey(a, b)] != 1) continue;
                         float fa = f[a], fb = f[b];
-                        if (float.IsNaN(fa) || float.IsNaN(fb) || fa < 0f || fb < 0f || fa > touch || fb > touch) continue;
+                        if (float.IsNaN(fa) || float.IsNaN(fb) || fa < 0f || fb < 0f || fa > k_RimReach || fb > k_RimReach) continue;
                         // Away from the triangle: past the hem.
                         var mid = (wv[a] + wv[b]) * 0.5f;
                         var away = mid + (mid - wv[c]);
@@ -193,8 +230,9 @@ namespace AviTools
                             AddStrip(strips, scene, piece, wv[a], wv[b], away, w, reach, a, b, look);
                     }
                 }
+
+                DropCovered(strips, am);
             }
-            JoinGaps(strips, scene, reach);
             if (strips.Count == 0) return 0;
             MakeObject(r, mesh, strips, wv, folder);
             return strips.Count;
@@ -250,72 +288,25 @@ namespace AviTools
         }
 
         /// <summary>
-        /// Where the clothing hovers just above the surface for a moment instead of sinking into it, the line breaks
-        /// off and starts again a little further on. Loose ends that face each other across a short gap are joined.
+        /// Strips that end up under the piece itself (where the body pokes up just beneath a scarf without coming
+        /// through it) would show through it as stray lines. A strip is kept only if, looking straight up off the
+        /// surface it lies on, the piece isn't right there above it.
         /// </summary>
-        static void JoinGaps(List<Strip> strips, Scene scene, float reach)
+        static void DropCovered(List<Strip> strips, AvatarMesh own)
         {
-            const float k_Gap = 0.04f;   // metres
-            var ends = new List<(Vector3 p, Vector3 outward, int strip, bool first)>();
-            for (int i = 0; i < strips.Count; i++)
+            if (strips.Count == 0) return;
+            var bvh = new Bvh();
+            bvh.Build(new[] { own });
+            if (bvh.TriangleCount == 0) return;
+            strips.RemoveAll(s =>
             {
-                var s = strips[i];
-                var along = s.end1 - s.end0;
-                if (along.sqrMagnitude < 1e-12f) continue;
-                along.Normalize();
-                ends.Add((s.end0, -along, i, true));
-                ends.Add((s.end1, along, i, false));
-            }
-            // Loose ends: no other line ends at the same spot.
-            var grid = new Dictionary<Vector3Int, List<int>>();
-            Vector3Int Cell(Vector3 p, float size) => new Vector3Int(Mathf.FloorToInt(p.x / size), Mathf.FloorToInt(p.y / size), Mathf.FloorToInt(p.z / size));
-            for (int i = 0; i < ends.Count; i++)
-            {
-                var c = Cell(ends[i].p, k_Gap);
-                if (!grid.TryGetValue(c, out var l)) grid[c] = l = new List<int>();
-                l.Add(i);
-            }
-            IEnumerable<int> Near(Vector3 p)
-            {
-                var c = Cell(p, k_Gap);
-                for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
-                    if (grid.TryGetValue(new Vector3Int(c.x + x, c.y + y, c.z + z), out var l)) foreach (int j in l) yield return j;
-            }
-            var loose = new bool[ends.Count];
-            for (int i = 0; i < ends.Count; i++)
-            {
-                loose[i] = true;
-                foreach (int j in Near(ends[i].p))
-                    if (j != i && ends[j].strip != ends[i].strip && (ends[j].p - ends[i].p).sqrMagnitude < 1e-6f) { loose[i] = false; break; }
-            }
-            var used = new bool[ends.Count];
-            for (int i = 0; i < ends.Count; i++)
-            {
-                if (!loose[i] || used[i]) continue;
-                var e = ends[i];
-                int best = -1;
-                float bestD = k_Gap;
-                foreach (int j in Near(e.p))
-                {
-                    if (j == i || !loose[j] || used[j] || ends[j].strip == e.strip) continue;
-                    var gap = ends[j].p - e.p;
-                    float d = gap.magnitude;
-                    if (d >= bestD || d < 1e-4f) continue;
-                    var dir = gap / d;
-                    // Both lines must head towards each other, roughly in line.
-                    if (Vector3.Dot(e.outward, dir) < 0.5f || Vector3.Dot(ends[j].outward, -dir) < 0.5f) continue;
-                    best = j; bestD = d;
-                }
-                if (best < 0) continue;
-                used[i] = used[best] = true;
-                var sa = strips[e.strip];
-                var sb = strips[ends[best].strip];
-                int va = e.first ? sa.v0 : sa.v1;
-                int vb = ends[best].first ? sb.v0 : sb.v1;
-                var mid = (e.p + ends[best].p) * 0.5f;
-                var towards = mid + (sa.side + sb.side).normalized * 0.01f;
-                AddStrip(strips, scene, sa.piece, e.p, ends[best].p, towards, Mathf.Max(sa.w, sb.w), reach, va, vb, sa.look);
-            }
+                var up = Vector3.Cross(s.b - s.a, s.d - s.a).normalized;
+                if (up.sqrMagnitude < 0.5f) return false;
+                int covered = 0;
+                foreach (var p in new[] { (s.c + s.d) * 0.5f, s.c, s.d })
+                    if (bvh.Raycast(new Ray(p, up), out _, k_CoverCheck)) covered++;
+                return covered >= 2;
+            });
         }
 
         static Material Look(AvatarMesh am, int triangle)
