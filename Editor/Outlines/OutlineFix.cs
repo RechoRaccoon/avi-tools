@@ -121,6 +121,70 @@ namespace AviTools
                 SceneView.lastActiveSceneView.ShowNotification(new GUIContent("Outlines fixed: " + string.Join(", ", fixedNames)), 3f);
         }
 
+        const string k_RemoveMenu = "GameObject/Remove Outline Fix";
+
+        [MenuItem(k_RemoveMenu, false, 3)]
+        static void RemoveMenu(MenuCommand cmd)
+        {
+            if (cmd.context != null && Selection.gameObjects.Length > 1 && cmd.context != Selection.activeGameObject) return;
+            var picked = new List<GameObject>(Selection.gameObjects);
+            if (picked.Count == 0 && cmd.context is GameObject go) picked.Add(go);
+            var avatars = new HashSet<Transform>();
+            foreach (var g in picked)
+                if (g != null && !EditorUtility.IsPersistent(g)) avatars.Add(AvatarSession.FindAvatarRoot(g.transform));
+            var done = new List<string>();
+            foreach (var a in avatars) done.AddRange(RemoveAll(a));
+            string msg = done.Count == 0 ? "Nothing to remove: no outline fix on this avatar." : "Outline fix removed from " + string.Join(", ", done) + ".";
+            Debug.Log("Avi Tools: " + msg);
+            if (SceneView.lastActiveSceneView != null) SceneView.lastActiveSceneView.ShowNotification(new GUIContent(msg), 3f);
+        }
+
+        [MenuItem(k_RemoveMenu, true)]
+        static bool RemoveMenuValid() => MenuValid();
+
+        /// <summary>
+        /// Takes every trace of Fix Outlines off the avatar: original meshes back, outline line objects deleted, and
+        /// the materials' Vertex Color Normals and vertex color Z offset turned off again. Returns what it changed.
+        /// </summary>
+        public static List<string> RemoveAll(Transform avatar)
+        {
+            var done = new List<string>();
+            if (avatar == null) return done;
+            Undo.SetCurrentGroupName("Remove Outline Fix");
+            int group = Undo.GetCurrentGroup();
+            var materials = new HashSet<Material>();
+            foreach (var r in avatar.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null) continue;
+                if (r.name.EndsWith(OutlineLines.k_Suffix))
+                {
+                    Undo.DestroyObjectImmediate(r.gameObject);
+                    continue;
+                }
+                var original = OriginalOf(MeshOf(r));
+                if (original == null) continue;
+                SetMesh(r, original);
+                done.Add(r.name);
+                foreach (var m in r.sharedMaterials) if (m != null) materials.Add(m);
+            }
+            foreach (var m in materials)
+            {
+                if (!m.HasProperty("_OutlineUseVertexColorNormals") || IsLocked(m)) continue;
+                Undo.RecordObject(m, "Remove Outline Fix");
+                m.SetFloat("_OutlineUseVertexColorNormals", 0f);
+                if (m.HasProperty("_OutlineZOffsetVertexColor") && m.GetFloat("_OutlineZOffsetVertexColor") > 3.5f)
+                {
+                    m.SetFloat("_OutlineZOffsetVertexColor", 0f);
+                    if (m.HasProperty("_Offset_Z")) m.SetFloat("_Offset_Z", 0f);
+                }
+                EditorUtility.SetDirty(m);
+            }
+            Undo.CollapseUndoOperations(group);
+            AssetDatabase.SaveAssets();
+            AvatarSession.MarkDirty();
+            return done;
+        }
+
         // ------------------------------------------------------------------ finding what to fix
 
         static Mesh MeshOf(Renderer r) =>
