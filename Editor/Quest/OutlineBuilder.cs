@@ -15,11 +15,17 @@ namespace AviTools
         public sealed class Part
         {
             public int[] tris;
-            public float width;          // metres
+            public float width;          // metres, or mesh units when local
             public Vector2 paletteUV;
             public float[] mask;         // red channel of the width mask, or null
             public int maskW, maskH;
             public Vector2 maskScale = Vector2.one, maskOffset;
+            public int maskUV;           // UV set the mask is read with
+            // Width in the mesh's own units (the shader's Local space): grows and shrinks with the object and bone
+            // scale exactly like the PC outline. Otherwise width is metres in the world.
+            public bool local;
+            public int vertexMask;       // vertex color channel scaling the width: 0 off, 1 R, 2 G, 3 B, 4 A
+            public float vertexMaskStrength = 1f;
             // Main texture alpha of cutout/transparent materials: no outline where the surface itself is invisible.
             public float[] alpha;
             public int alphaW, alphaH;
@@ -121,7 +127,8 @@ namespace AviTools
             float f = 1f;
             if (part.mask != null)
             {
-                Vector2 uv = rawUV[v];
+                var uvSet = part.maskUV > 0 ? d.uv[part.maskUV] : null;
+                Vector2 uv = uvSet != null && v < uvSet.Count ? (Vector2)uvSet[v] : (Vector2)rawUV[v];
                 uv = Vector2.Scale(uv, part.maskScale) + part.maskOffset;
                 int x = Mathf.Clamp((int)((uv.x - Mathf.Floor(uv.x)) * part.maskW), 0, part.maskW - 1);
                 int y = Mathf.Clamp((int)((uv.y - Mathf.Floor(uv.y)) * part.maskH), 0, part.maskH - 1);
@@ -132,9 +139,20 @@ namespace AviTools
                 float a = Sample(part.alpha, part.alphaW, part.alphaH, rawUV[v], part.alphaScale, part.alphaOffset);
                 f *= part.alphaCutoff >= 0f ? (a < part.alphaCutoff ? 0f : 1f) : a;
             }
+            if (part.vertexMask > 0)
+            {
+                // Like the shader: a mesh without vertex colors reads them as white.
+                float c = 1f;
+                if (d.col != null && v < d.col.Count)
+                {
+                    var vc = d.col[v];
+                    c = (part.vertexMask == 1 ? vc.r : part.vertexMask == 2 ? vc.g : part.vertexMask == 3 ? vc.b : vc.a) / 255f;
+                }
+                f *= Mathf.Lerp(1f, c, part.vertexMaskStrength);
+            }
             h = d.CopyVertex(v);
             Vector3 n = smooth[v];
-            Vector3 offset = n * (part.width * f / scale[v]);
+            Vector3 offset = n * (part.width * f / (part.local ? 1f : scale[v]));
             d.pos[h] = d.pos[v] + offset;
             source[h] = (v, offset);
             if (d.nrm != null) d.nrm[h] = -n;

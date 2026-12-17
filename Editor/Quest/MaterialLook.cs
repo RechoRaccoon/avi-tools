@@ -38,6 +38,18 @@ namespace AviTools
         public float outlineWidth;
         public Texture outlineMask;
         public Vector2 outlineMaskScale = Vector2.one, outlineMaskOffset;
+        /// <summary>Which channel of the width mask the shader reads (0 R, 1 G, 2 B, 3 A) and which UV set.</summary>
+        public int outlineMaskChannel, outlineMaskUV;
+        /// <summary>
+        /// True when the shader pushes the outline out in the mesh's own units (Poiyomi's Local space), so it grows
+        /// and shrinks with the object's and bones' scale. False: outlineWidth is a real length in metres.
+        /// </summary>
+        public bool outlineLocal;
+        /// <summary>Vertex color channel that scales the width (0 off, 1 R, 2 G, 3 B, 4 A) and how strongly.</summary>
+        public int outlineVertexMask;
+        public float outlineVertexMaskStrength = 1f;
+        /// <summary>Why a material with an outline toggle ended up with none, for the report (null if not applicable).</summary>
+        public string outlineSkipped;
 
         public bool cutout, transparent;
         /// <summary>Culling as UnityEngine.Rendering.CullMode (2 = back faces hidden, 0 = double-sided).</summary>
@@ -155,7 +167,23 @@ namespace AviTools
             l.outlineColor = ColorOf(m, Color.black, "_OutlineColor", "_LineColor", "_Outline_Color", "_OutlineCol");
             float width;
             if (l.family == Family.Uts) width = FloatOf(m, 0f, "_Outline_Width") * 0.001f;
-            else if (Has(m, "_LineWidth")) width = m.GetFloat("_LineWidth") * 0.01f;      // Poiyomi, centimetres
+            else if (Has(m, "_LineWidth"))
+            {
+                // Poiyomi: centimetres along the normal, in the mesh's own space unless Outline Space is World.
+                width = m.GetFloat("_LineWidth") * 0.01f;
+                l.outlineLocal = FloatOf(m, 0f, "_OutlineSpace") < 0.5f;
+                // Fixed Size Over Distance (on by default) scales the width by the camera distance, clamped to the
+                // max distance. Match it at a typical viewing distance of one metre, where the default is 1.
+                if (FloatOf(m, 0f, "_OutlineFixedSize") > 0.5f)
+                {
+                    float maxDist = Mathf.Max(0f, FloatOf(m, 1f, "_OutlinesMaxDistance"));
+                    width *= Mathf.Lerp(1f, Mathf.Min(1f, maxDist), Mathf.Clamp01(FloatOf(m, 0.5f, "_OutlineFixWidth")));
+                }
+                l.outlineMaskChannel = Mathf.Clamp(Mathf.RoundToInt(FloatOf(m, 0f, "_OutlineMaskChannel")), 0, 3);
+                l.outlineMaskUV = Mathf.Clamp(Mathf.RoundToInt(FloatOf(m, 0f, "_OutlineMaskUV")), 0, 3);
+                l.outlineVertexMask = Mathf.Clamp(Mathf.RoundToInt(FloatOf(m, 0f, "_OutlineVertexColorMask")), 0, 4);
+                l.outlineVertexMaskStrength = Mathf.Clamp01(FloatOf(m, 1f, "_OutlineVertexColorMaskStrength"));
+            }
             else width = FloatOf(m, 0f, "_OutlineWidth", "_Outline_Width", "_OutlineSize") * 0.01f; // lilToon and most others, centimetres
             l.outlineWidth = Mathf.Max(0f, width);
 
@@ -167,6 +195,7 @@ namespace AviTools
                 l.outlineMaskOffset = m.GetTextureOffset(maskProp);
             }
             l.outline = l.outlineWidth > 0.00001f && l.outlineColor.a > 0.01f;
+            if (!l.outline) l.outlineSkipped = l.outlineWidth <= 0.00001f ? "outline size is 0" : "outline color is fully transparent";
             l.outlineColor.a = 1f;
         }
 

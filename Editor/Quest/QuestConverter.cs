@@ -124,8 +124,9 @@ namespace AviTools
                     if (kv.Value.outline && !palette.Contains(kv.Value.outlineColor)) palette.Add(kv.Value.outlineColor);
                 if (palette.Count > 0) outlineMat = OutlineMaterial(avatar.name, palette, shader, ramp, matDir, texDir);
             }
-            var masks = new Dictionary<Texture, (float[] px, int w, int h)>();
+            var masks = new Dictionary<(Texture, int), (float[] px, int w, int h)>();
             var alphas = new Dictionary<Texture, (float[] px, int w, int h)>();
+            var noOutline = new List<string>();
 
             // ---- meshes
             for (int ri = 0; ri < renderers.Count; ri++)
@@ -145,6 +146,7 @@ namespace AviTools
 
                 if (!anyOutline)
                 {
+                    if (o.outlines) noOutline.Add(r.name);
                     var plain = new Material[Mathf.Min(mats.Length, subCount)];
                     for (int i = 0; i < plain.Length; i++) plain[i] = mats[i] != null ? questMats[mats[i]] : null;
                     Assign(r, mesh, plain);
@@ -189,6 +191,8 @@ namespace AviTools
                 Assign(r, built, newMats.ToArray());
             }
 
+            if (o.outlines) NoteMissingOutlines(rep, noOutline, looks.Values);
+
             // ---- Android settings on every Quest texture: smallest size that keeps the detail, then fit the download limit
             var plans = new List<QuestTextures.Plan>();
             for (int i = 0; i < made.Count; i++)
@@ -219,24 +223,29 @@ namespace AviTools
 
         /// <summary>One material's outline, with the width, color, width mask and alpha its PC shader uses.</summary>
         static OutlineBuilder.Part MakePart(MaterialLook look, Material mat, int[] tris, float scale, List<Color> palette,
-            Dictionary<Texture, (float[] px, int w, int h)> masks, Dictionary<Texture, (float[] px, int w, int h)> alphas)
+            Dictionary<(Texture, int), (float[] px, int w, int h)> masks, Dictionary<Texture, (float[] px, int w, int h)> alphas)
         {
             var part = new OutlineBuilder.Part
             {
                 tris = tris,
                 width = look.outlineWidth * Mathf.Max(0.01f, scale),
+                local = look.outlineLocal,
+                vertexMask = look.outlineVertexMask,
+                vertexMaskStrength = look.outlineVertexMaskStrength,
                 paletteUV = new Vector2((palette.IndexOf(look.outlineColor) + 0.5f) / PaletteWidth(palette.Count), 0.5f),
             };
             if (look.outlineMask != null)
             {
-                if (!masks.TryGetValue(look.outlineMask, out var mk))
+                var key = (look.outlineMask, look.outlineMaskChannel);
+                if (!masks.TryGetValue(key, out var mk))
                 {
-                    var px = QuestTextures.ReadMask(look.outlineMask, 256, out int mw, out int mh);
+                    var px = QuestTextures.ReadMask(look.outlineMask, 256, out int mw, out int mh, channel: look.outlineMaskChannel);
                     mk = (px, mw, mh);
-                    masks[look.outlineMask] = mk;
+                    masks[key] = mk;
                 }
                 part.mask = mk.px; part.maskW = mk.w; part.maskH = mk.h;
                 part.maskScale = look.outlineMaskScale; part.maskOffset = look.outlineMaskOffset;
+                part.maskUV = look.outlineMaskUV;
             }
             if ((look.cutout || look.transparent) && look.mainTex != null)
             {
@@ -291,8 +300,9 @@ namespace AviTools
             string texDir = ProjectIO.EnsureFolder(folder + "/Textures");
             string meshDir = ProjectIO.EnsureFolder(folder + "/Meshes");
             var outlineMat = OutlineMaterial(quest.name, palette, shader, FindRamp(), matDir, texDir);
-            var masks = new Dictionary<Texture, (float[] px, int w, int h)>();
+            var masks = new Dictionary<(Texture, int), (float[] px, int w, int h)>();
             var alphas = new Dictionary<Texture, (float[] px, int w, int h)>();
+            var noOutline = new List<string>();
 
             for (int pi = 0; pi < pairs.Count; pi++)
             {
@@ -316,7 +326,7 @@ namespace AviTools
                 bool any = false;
                 for (int i = 0; i < Mathf.Min(pcMats.Length, subCount); i++)
                     any |= pcMats[i] != null && looks[pcMats[i]].outline && baseMesh.GetTopology(i) == MeshTopology.Triangles;
-                if (!any) continue;
+                if (!any) { noOutline.Add(qr.name); continue; }
 
                 var d = MeshData.Read(baseMesh);
                 var parts = new List<OutlineBuilder.Part>();
@@ -329,7 +339,7 @@ namespace AviTools
                     rep.outlined++;
                 }
                 var hull = OutlineBuilder.Append(d, qr, parts, null);
-                if (hull.Count == 0) continue;
+                if (hull.Count == 0) { noOutline.Add(qr.name); continue; }
                 d.subs.Add(hull);
                 d.topo.Add(MeshTopology.Triangles);
 
@@ -342,8 +352,22 @@ namespace AviTools
                 AssetDatabase.CreateAsset(built, AssetDatabase.GenerateUniqueAssetPath(meshDir + "/" + ProjectIO.Safe(qr.name) + ".asset"));
                 Assign(qr, built, newMats.ToArray());
             }
+            NoteMissingOutlines(rep, noOutline, looks.Values);
             AssetDatabase.SaveAssets();
             return rep;
+        }
+
+        /// <summary>
+        /// Says which meshes got no outline and, for materials whose outline is switched on but can't show, why.
+        /// A mesh is listed when none of its PC materials draws an outline the converter can read.
+        /// </summary>
+        static void NoteMissingOutlines(Report rep, List<string> meshes, IEnumerable<MaterialLook> looks)
+        {
+            if (meshes.Count > 0)
+                rep.notes.Add("No outline on " + string.Join(", ", meshes) + " (their PC materials have no outline turned on).");
+            foreach (var l in looks)
+                if (l.outlineSkipped != null && l.material != null)
+                    rep.notes.Add($"{l.material.name}: outline is on but its {l.outlineSkipped}, so it has none on Quest either.");
         }
 
         static void Progress(string what, float p) => EditorUtility.DisplayProgressBar("Create Quest Variant", what, p);
