@@ -15,15 +15,19 @@ namespace AviTools
         public sealed class Part
         {
             public int[] tris;
-            public float width;          // metres, or mesh units when local
+            public float width;          // metres, or object-space units when local
             public Vector2 paletteUV;
             public float[] mask;         // red channel of the width mask, or null
             public int maskW, maskH;
             public Vector2 maskScale = Vector2.one, maskOffset;
             public int maskUV;           // UV set the mask is read with
-            // Width in the mesh's own units (the shader's Local space): grows and shrinks with the object and bone
-            // scale exactly like the PC outline. Otherwise width is metres in the world.
+            // Width in the shader's object space (Poiyomi Local): the offset is added after skinning, so it scales
+            // with the renderer's object-to-world matrix (the root bone for skinned meshes) but not with the bones
+            // or the mesh's bind poses. Otherwise width is metres in the world.
             public bool local;
+            // Poiyomi Fixed Size Over Distance, matched at a viewing distance of one metre.
+            public bool fixedSize;
+            public float maxDistance = 1f, fixWidth = 0.5f;
             public int vertexMask;       // vertex color channel scaling the width: 0 off, 1 R, 2 G, 3 B, 4 A
             public float vertexMaskStrength = 1f;
             // Main texture alpha of cutout/transparent materials: no outline where the surface itself is invisible.
@@ -42,6 +46,10 @@ namespace AviTools
 
             var smooth = SmoothNormals(d, parts, baseCount);
             var scale = VertexScale(d, r, baseCount);
+            float objectScale = ObjectScale(r);
+            // Each part's outline width as a real length in the world, like the PC shader draws it.
+            var world = new float[parts.Count];
+            for (int p = 0; p < parts.Count; p++) world[p] = WorldWidth(parts[p], objectScale);
 
             if (d.uv[0] == null)
             {
@@ -59,9 +67,9 @@ namespace AviTools
                 var t = part.tris;
                 for (int i = 0; i + 2 < t.Length; i += 3)
                 {
-                    int a = Hull(d, t[i], p, part, map, factor, source, smooth, scale, rawUV);
-                    int b = Hull(d, t[i + 1], p, part, map, factor, source, smooth, scale, rawUV);
-                    int c = Hull(d, t[i + 2], p, part, map, factor, source, smooth, scale, rawUV);
+                    int a = Hull(d, t[i], p, part, world[p], map, factor, source, smooth, scale, rawUV);
+                    int b = Hull(d, t[i + 1], p, part, world[p], map, factor, source, smooth, scale, rawUV);
+                    int c = Hull(d, t[i + 2], p, part, world[p], map, factor, source, smooth, scale, rawUV);
                     if (factor[a] < 0.05f && factor[b] < 0.05f && factor[c] < 0.05f) continue;
                     hullTris.Add(a); hullTris.Add(c); hullTris.Add(b);   // flipped winding: this makes it an outline
                 }
@@ -119,7 +127,7 @@ namespace AviTools
                 }
         }
 
-        static int Hull(MeshData d, int v, int partIndex, Part part, Dictionary<long, int> map, Dictionary<int, float> factor,
+        static int Hull(MeshData d, int v, int partIndex, Part part, float worldWidth, Dictionary<long, int> map, Dictionary<int, float> factor,
             Dictionary<int, (int v, Vector3 offset)> source, Vector3[] smooth, float[] scale, List<Vector4> rawUV)
         {
             long key = ((long)partIndex << 32) | (uint)v;
@@ -152,7 +160,7 @@ namespace AviTools
             }
             h = d.CopyVertex(v);
             Vector3 n = smooth[v];
-            Vector3 offset = n * (part.width * f / (part.local ? 1f : scale[v]));
+            Vector3 offset = n * (worldWidth * f / scale[v]);
             d.pos[h] = d.pos[v] + offset;
             source[h] = (v, offset);
             if (d.nrm != null) d.nrm[h] = -n;
@@ -162,6 +170,28 @@ namespace AviTools
             map[key] = h;
             factor[h] = f;
             return h;
+        }
+
+        /// <summary>
+        /// The PC outline's width in metres. Poiyomi Local space: width times the object's scale, and with Fixed Size
+        /// the distance is divided by that scale before the max-distance clamp. World space: the scale is 1.
+        /// </summary>
+        static float WorldWidth(Part part, float objectScale)
+        {
+            float s = part.local ? objectScale : 1f;
+            float w = part.width * s;
+            if (part.fixedSize) w *= Mathf.Lerp(1f, Mathf.Clamp(1f / s, 0f, part.maxDistance), part.fixWidth);
+            return w;
+        }
+
+        /// <summary>Scale of the matrix the shader sees as object-to-world: the root bone for a skinned mesh.</summary>
+        static float ObjectScale(Renderer r)
+        {
+            var smr = r as SkinnedMeshRenderer;
+            var t = smr != null && smr.rootBone != null ? smr.rootBone : r.transform;
+            var ls = t.lossyScale;
+            float s = (Mathf.Abs(ls.x) + Mathf.Abs(ls.y) + Mathf.Abs(ls.z)) / 3f;
+            return s < 1e-6f ? 1f : s;
         }
 
         static float Sample(float[] px, int w, int h, Vector2 uv, Vector2 scale, Vector2 offset)

@@ -41,10 +41,13 @@ namespace AviTools
         /// <summary>Which channel of the width mask the shader reads (0 R, 1 G, 2 B, 3 A) and which UV set.</summary>
         public int outlineMaskChannel, outlineMaskUV;
         /// <summary>
-        /// True when the shader pushes the outline out in the mesh's own units (Poiyomi's Local space), so it grows
-        /// and shrinks with the object's and bones' scale. False: outlineWidth is a real length in metres.
+        /// True when the shader pushes the outline out in object space after skinning (Poiyomi's Local space), so it
+        /// scales with the renderer's root bone but not the mesh's bones. False: outlineWidth is a real length in metres.
         /// </summary>
         public bool outlineLocal;
+        /// <summary>Poiyomi Fixed Size Over Distance: width follows camera distance, clamped to the max distance.</summary>
+        public bool outlineFixedSize;
+        public float outlineMaxDistance = 1f, outlineFixWidth = 0.5f;
         /// <summary>Vertex color channel that scales the width (0 off, 1 R, 2 G, 3 B, 4 A) and how strongly.</summary>
         public int outlineVertexMask;
         public float outlineVertexMaskStrength = 1f;
@@ -172,13 +175,11 @@ namespace AviTools
                 // Poiyomi: centimetres along the normal, in the mesh's own space unless Outline Space is World.
                 width = m.GetFloat("_LineWidth") * 0.01f;
                 l.outlineLocal = FloatOf(m, 0f, "_OutlineSpace") < 0.5f;
-                // Fixed Size Over Distance (on by default) scales the width by the camera distance, clamped to the
-                // max distance. Match it at a typical viewing distance of one metre, where the default is 1.
-                if (FloatOf(m, 0f, "_OutlineFixedSize") > 0.5f)
-                {
-                    float maxDist = Mathf.Max(0f, FloatOf(m, 1f, "_OutlinesMaxDistance"));
-                    width *= Mathf.Lerp(1f, Mathf.Min(1f, maxDist), Mathf.Clamp01(FloatOf(m, 0.5f, "_OutlineFixWidth")));
-                }
+                // Fixed Size Over Distance (on by default): applied per renderer by the outline builder, because in
+                // Local space the shader divides the distance by the object's scale.
+                l.outlineFixedSize = FloatOf(m, 0f, "_OutlineFixedSize") > 0.5f;
+                l.outlineMaxDistance = Mathf.Max(0f, FloatOf(m, 1f, "_OutlinesMaxDistance"));
+                l.outlineFixWidth = Mathf.Clamp01(FloatOf(m, 0.5f, "_OutlineFixWidth"));
                 l.outlineMaskChannel = Mathf.Clamp(Mathf.RoundToInt(FloatOf(m, 0f, "_OutlineMaskChannel")), 0, 3);
                 l.outlineMaskUV = Mathf.Clamp(Mathf.RoundToInt(FloatOf(m, 0f, "_OutlineMaskUV")), 0, 3);
                 l.outlineVertexMask = Mathf.Clamp(Mathf.RoundToInt(FloatOf(m, 0f, "_OutlineVertexColorMask")), 0, 4);
