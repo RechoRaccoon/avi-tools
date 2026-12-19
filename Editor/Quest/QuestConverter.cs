@@ -223,7 +223,8 @@ namespace AviTools
 
         /// <summary>One material's outline, with the width, color, width mask and alpha its PC shader uses.</summary>
         static OutlineBuilder.Part MakePart(MaterialLook look, Material mat, int[] tris, float scale, List<Color> palette,
-            Dictionary<(Texture, int), (float[] px, int w, int h)> masks, Dictionary<Texture, (float[] px, int w, int h)> alphas)
+            Dictionary<(Texture, int), (float[] px, int w, int h)> masks, Dictionary<Texture, (float[] px, int w, int h)> alphas,
+            bool textures = true)
         {
             var part = new OutlineBuilder.Part
             {
@@ -237,7 +238,7 @@ namespace AviTools
                 vertexMaskStrength = look.outlineVertexMaskStrength,
                 paletteUV = new Vector2((palette.IndexOf(look.outlineColor) + 0.5f) / PaletteWidth(palette.Count), 0.5f),
             };
-            if (look.outlineMask != null)
+            if (textures && look.outlineMask != null)
             {
                 var key = (look.outlineMask, look.outlineMaskChannel);
                 if (!masks.TryGetValue(key, out var mk))
@@ -250,7 +251,7 @@ namespace AviTools
                 part.maskScale = look.outlineMaskScale; part.maskOffset = look.outlineMaskOffset;
                 part.maskUV = look.outlineMaskUV;
             }
-            if ((look.cutout || look.transparent) && look.mainTex != null)
+            if (textures && (look.cutout || look.transparent) && look.mainTex != null)
             {
                 if (!alphas.TryGetValue(look.mainTex, out var ak))
                 {
@@ -267,8 +268,10 @@ namespace AviTools
 
         /// <summary>
         /// Adds outlines to an existing Quest avatar, read from its PC avatar's materials exactly as Run does. Each
-        /// Quest renderer is matched to the PC renderer at the same place in the hierarchy. An outline added before
-        /// is replaced, not doubled. Only the Quest avatar's meshes and materials change.
+        /// Quest renderer is matched to a PC renderer: the one at the same place in the hierarchy, else the one with
+        /// the same name, else the one filling the same space (a separately made Quest body). The Quest mesh itself
+        /// gets the outline, so a different, Quest-optimized mesh works too, at the PC outline's size. An outline
+        /// added before is replaced, not doubled. Only the Quest avatar's meshes and materials change.
         /// </summary>
         public static Report AddOutlines(GameObject quest, GameObject pc, string folder, QuestOptions o)
         {
@@ -277,15 +280,7 @@ namespace AviTools
             if (shader == null)
                 throw new InvalidOperationException("VRChat's Toon Standard shader wasn't found. Update the VRChat SDK (3.8.1 or newer) in the Creator Companion, then try again.");
 
-            var pairs = new List<(Renderer q, Renderer p)>();
-            foreach (var r in quest.GetComponentsInChildren<Renderer>(true))
-            {
-                if (!(r is SkinnedMeshRenderer || r is MeshRenderer) || MeshOf(r) == null) continue;
-                string path = AnimationUtility.CalculateTransformPath(r.transform, quest.transform);
-                var t = path.Length == 0 ? pc.transform : pc.transform.Find(path);
-                var p = t != null ? t.GetComponent(r.GetType()) as Renderer : null;
-                if (p != null && MeshOf(p) != null) pairs.Add((r, p));
-            }
+            var pairs = PairRenderers(quest, pc, out var unmatched);
 
             var looks = new Dictionary<Material, MaterialLook>();
             var palette = new List<Color>();
@@ -314,50 +309,182 @@ namespace AviTools
                 var pcMesh = MeshOf(pr);
                 var qMesh = MeshOf(qr);
                 var pcMats = pr.sharedMaterials;
-                int subCount = pcMesh.subMeshCount;
+                var qMats = new List<Material>(qr.sharedMaterials);
 
-                // A Quest mesh with one submesh more than the PC one already has an outline: rebuild from the PC mesh.
-                Mesh baseMesh;
-                if (qMesh.subMeshCount == subCount) baseMesh = qMesh;
-                else if (qMesh.subMeshCount == subCount + 1) baseMesh = pcMesh;
-                else
+                // Start from the Quest mesh. If it already carries an outline from an earlier run (an extra last
+                // submesh drawn with an outline material), take that submesh and its vertices off first.
+                var d = MeshData.Read(qMesh);
+                if (d.subs.Count >= 2 && qMats.Count == d.subs.Count && IsOutlineMaterial(qMats[qMats.Count - 1]))
                 {
-                    rep.notes.Add($"{qr.name}: its mesh no longer matches the PC one, so it was skipped.");
-                    continue;
+                    d.subs.RemoveAt(d.subs.Count - 1);
+                    d.topo.RemoveAt(d.topo.Count - 1);
+                    qMats.RemoveAt(qMats.Count - 1);
+                    int used = 0;
+                    foreach (var sub in d.subs) foreach (var v in sub) used = Mathf.Max(used, v + 1);
+                    d.Truncate(used);
                 }
+                int subCount = d.subs.Count;
+                bool sameMesh = pcMesh == qMesh || (subCount == pcMesh.subMeshCount && d.VertexCount == pcMesh.vertexCount);
 
-                bool any = false;
-                for (int i = 0; i < Mathf.Min(pcMats.Length, subCount); i++)
-                    any |= pcMats[i] != null && looks[pcMats[i]].outline && baseMesh.GetTopology(i) == MeshTopology.Triangles;
-                if (!any) { noOutline.Add(qr.name); continue; }
-
-                var d = MeshData.Read(baseMesh);
                 var parts = new List<OutlineBuilder.Part>();
-                for (int i = 0; i < Mathf.Min(pcMats.Length, subCount); i++)
+                for (int i = 0; i < subCount; i++)
                 {
-                    if (pcMats[i] == null || d.topo[i] != MeshTopology.Triangles) continue;
-                    var look = looks[pcMats[i]];
+                    if (d.topo[i] != MeshTopology.Triangles) continue;
+                    var pcMat = PcMaterialFor(i, subCount, i < qMats.Count ? qMats[i] : null, pcMats, pcMesh, looks, sameMesh, out bool textures);
+                    if (pcMat == null) continue;
+                    var look = looks[pcMat];
                     if (!look.outline) continue;
-                    parts.Add(MakePart(look, pcMats[i], d.subs[i].ToArray(), o.outlineScale, palette, masks, alphas));
+                    parts.Add(MakePart(look, pcMat, d.subs[i].ToArray(), o.outlineScale, palette, masks, alphas, textures));
                     rep.outlined++;
                 }
+                if (parts.Count == 0) { noOutline.Add(qr.name); continue; }
                 var hull = OutlineBuilder.Append(d, qr, parts, null);
                 if (hull.Count == 0) { noOutline.Add(qr.name); continue; }
                 d.subs.Add(hull);
                 d.topo.Add(MeshTopology.Triangles);
 
-                var qMats = qr.sharedMaterials;
                 var newMats = new List<Material>();
-                for (int i = 0; i < subCount; i++) newMats.Add(i < qMats.Length ? qMats[i] : null);
+                for (int i = 0; i < subCount; i++) newMats.Add(i < qMats.Count ? qMats[i] : null);
                 newMats.Add(outlineMat);
 
-                var built = d.Build(pcMesh.name + " (Quest)");
+                string meshName = qMesh.name.EndsWith(" (Quest)") ? qMesh.name : qMesh.name + " (Quest)";
+                var built = d.Build(meshName);
                 AssetDatabase.CreateAsset(built, AssetDatabase.GenerateUniqueAssetPath(meshDir + "/" + ProjectIO.Safe(qr.name) + ".asset"));
                 Assign(qr, built, newMats.ToArray());
             }
+            if (unmatched.Count > 0)
+                rep.notes.Add("No PC mesh found to copy the outline from for " + string.Join(", ", unmatched) + ".");
             NoteMissingOutlines(rep, noOutline, looks.Values);
             AssetDatabase.SaveAssets();
             return rep;
+        }
+
+        /// <summary>
+        /// Pairs each Quest renderer with the PC renderer it stands in for: same hierarchy path, else the same name
+        /// anywhere, else the unclaimed PC renderer whose bounds overlap it most (a Quest body made as its own mesh).
+        /// </summary>
+        static List<(Renderer q, Renderer p)> PairRenderers(GameObject quest, GameObject pc, out List<string> unmatched)
+        {
+            var pairs = new List<(Renderer q, Renderer p)>();
+            unmatched = new List<string>();
+            var pcAll = new List<Renderer>();
+            foreach (var r in pc.GetComponentsInChildren<Renderer>(true))
+                if ((r is SkinnedMeshRenderer || r is MeshRenderer) && MeshOf(r) != null) pcAll.Add(r);
+            var claimed = new HashSet<Renderer>();
+            var left = new List<Renderer>();
+
+            var qAll = new List<Renderer>();
+            foreach (var r in quest.GetComponentsInChildren<Renderer>(true))
+                if ((r is SkinnedMeshRenderer || r is MeshRenderer) && MeshOf(r) != null) qAll.Add(r);
+
+            foreach (var r in qAll)
+            {
+                string path = AnimationUtility.CalculateTransformPath(r.transform, quest.transform);
+                var t = path.Length == 0 ? pc.transform : pc.transform.Find(path);
+                Renderer p = null;
+                if (t != null)
+                {
+                    p = t.GetComponent(r.GetType()) as Renderer;
+                    if (p == null) p = t.GetComponent<SkinnedMeshRenderer>();
+                    if (p == null) p = t.GetComponent<MeshRenderer>();
+                }
+                if (p != null && pcAll.Contains(p) && claimed.Add(p)) pairs.Add((r, p));
+                else left.Add(r);
+            }
+
+            var stillLeft = new List<Renderer>();
+            foreach (var r in left)
+            {
+                Renderer match = null;
+                int found = 0;
+                foreach (var p in pcAll)
+                    if (!claimed.Contains(p) && string.Equals(p.name, r.name, StringComparison.OrdinalIgnoreCase)) { match = p; found++; }
+                if (found == 1) { claimed.Add(match); pairs.Add((r, match)); }
+                else stillLeft.Add(r);
+            }
+
+            // Bounds are compared relative to each avatar's root, so the two avatars can stand anywhere in the scene.
+            foreach (var r in stillLeft)
+            {
+                var qb = LocalBounds(r, quest.transform);
+                Renderer best = null;
+                float bestScore = 0.5f;
+                foreach (var p in pcAll)
+                {
+                    if (claimed.Contains(p)) continue;
+                    float score = Overlap(qb, LocalBounds(p, pc.transform));
+                    if (score > bestScore) { bestScore = score; best = p; }
+                }
+                if (best != null) { claimed.Add(best); pairs.Add((r, best)); }
+                else unmatched.Add(r.name);
+            }
+            return pairs;
+        }
+
+        static Bounds LocalBounds(Renderer r, Transform root)
+        {
+            var b = r.bounds;
+            var c = root.InverseTransformPoint(b.center);
+            var s = root.lossyScale;
+            float k = (Mathf.Abs(s.x) + Mathf.Abs(s.y) + Mathf.Abs(s.z)) / 3f;
+            return new Bounds(c, b.size / (k < 1e-6f ? 1f : k));
+        }
+
+        /// <summary>Intersection over union of two boxes, 0 to 1.</summary>
+        static float Overlap(Bounds a, Bounds b)
+        {
+            var min = Vector3.Max(a.min, b.min);
+            var max = Vector3.Min(a.max, b.max);
+            var size = Vector3.Max(Vector3.zero, max - min);
+            float inter = size.x * size.y * size.z;
+            float union = a.size.x * a.size.y * a.size.z + b.size.x * b.size.y * b.size.z - inter;
+            return union > 1e-12f ? inter / union : 0f;
+        }
+
+        static bool IsOutlineMaterial(Material m)
+        {
+            if (m == null || !m.name.EndsWith(" Outline")) return false;
+            var tex = m.HasProperty("_MainTex") ? m.GetTexture("_MainTex") : null;
+            return tex == null || tex.name.EndsWith("Outline Colors");
+        }
+
+        /// <summary>
+        /// The PC material whose outline a Quest submesh copies. Same mesh: the same slot. Otherwise the PC material
+        /// with the Quest material's name, else the same slot when the slot counts match, else the outlined PC
+        /// material covering the most triangles (a Quest body merged into fewer slots). Textures (width mask,
+        /// cutout alpha) are only read when the slot is known to line up, since a remade mesh may have other UVs.
+        /// </summary>
+        static Material PcMaterialFor(int index, int subCount, Material questMat, Material[] pcMats, Mesh pcMesh,
+            Dictionary<Material, MaterialLook> looks, bool sameMesh, out bool textures)
+        {
+            textures = true;
+            int pcSubs = Mathf.Min(pcMats.Length, pcMesh.subMeshCount);
+            if (sameMesh) return index < pcSubs ? pcMats[index] : null;
+            if (questMat != null)
+            {
+                string qn = Strip(questMat.name);
+                for (int i = 0; i < pcSubs; i++)
+                    if (pcMats[i] != null && string.Equals(Strip(pcMats[i].name), qn, StringComparison.OrdinalIgnoreCase)) return pcMats[i];
+            }
+            if (subCount == pcSubs && index < pcSubs && pcMats[index] != null) return pcMats[index];
+            textures = false;
+            Material best = null;
+            long most = -1;
+            for (int i = 0; i < pcSubs; i++)
+            {
+                if (pcMats[i] == null || !looks[pcMats[i]].outline || pcMesh.GetTopology(i) != MeshTopology.Triangles) continue;
+                long n = (long)pcMesh.GetIndexCount(i);
+                if (n > most) { most = n; best = pcMats[i]; }
+            }
+            return best;
+        }
+
+        /// <summary>A material name without the Quest/PC tag a Quest copy usually adds.</summary>
+        static string Strip(string n)
+        {
+            foreach (var tag in new[] { " (Quest)", " Quest", "_Quest", "-Quest", " (PC)", " PC", "_PC" })
+                if (n.EndsWith(tag, StringComparison.OrdinalIgnoreCase)) return n.Substring(0, n.Length - tag.Length).Trim();
+            return n.Trim();
         }
 
         /// <summary>

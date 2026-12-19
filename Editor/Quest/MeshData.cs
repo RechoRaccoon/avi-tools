@@ -124,6 +124,33 @@ namespace AviTools
             return index;
         }
 
+        /// <summary>Drops every vertex from <paramref name="count"/> on (those must not be used by any submesh left).</summary>
+        public void Truncate(int count)
+        {
+            if (count >= pos.Count) return;
+            int extra = pos.Count - count;
+            pos.RemoveRange(count, extra);
+            nrm?.RemoveRange(count, extra);
+            tan?.RemoveRange(count, extra);
+            col?.RemoveRange(count, extra);
+            for (int c = 0; c < 8; c++) uv[c]?.RemoveRange(count, extra);
+            if (bonesPer != null)
+            {
+                EnsureWeightStart();
+                int w = m_WeightStart[count];
+                weights.RemoveRange(w, weights.Count - w);
+                bonesPer.RemoveRange(count, extra);
+                m_WeightStart.RemoveRange(count, m_WeightStart.Count - count);
+            }
+            foreach (var sh in shapes)
+                foreach (var f in sh.frames)
+                {
+                    f.dv.RemoveRange(count, extra);
+                    f.dn.RemoveRange(count, extra);
+                    f.dt.RemoveRange(count, extra);
+                }
+        }
+
         void EnsureWeightStart()
         {
             if (m_WeightStart != null) return;
