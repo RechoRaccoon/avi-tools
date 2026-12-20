@@ -221,6 +221,102 @@ namespace AviTools
             return rep;
         }
 
+        /// <summary>
+        /// Only the texture step of a Quest variant, on the avatar's own textures: every texture its materials use
+        /// gets an Android override at the smallest size that keeps its detail (ASTC block by what the texture is
+        /// for), then the least detailed ones shrink until they fit the Quest budget. Nothing is copied or converted
+        /// and PC (Windows) settings are left as they are, so the avatar looks the same on PC.
+        /// </summary>
+        public static Report OptimizeTextures(GameObject avatar, QuestOptions o)
+        {
+            const string title = "Optimize Quest Textures";
+            var rep = new Report();
+            var roles = new Dictionary<Texture2D, QuestTextures.Role>();
+            var order = new List<Texture2D>();
+            var skipped = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenMats = new HashSet<Material>();
+            foreach (var r in avatar.GetComponentsInChildren<Renderer>(true))
+            {
+                if (EditorOnly(r.transform, avatar.transform)) continue;
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (m == null || m.shader == null || !seenMats.Add(m)) continue;
+                    var sh = m.shader;
+                    for (int i = 0; i < sh.GetPropertyCount(); i++)
+                    {
+                        if (sh.GetPropertyType(i) != ShaderPropertyType.Texture) continue;
+                        string prop = sh.GetPropertyName(i);
+                        if (!m.HasProperty(prop) || !(m.GetTexture(prop) is Texture2D tex)) continue;
+                        string path = AssetDatabase.GetAssetPath(tex);
+                        if (string.IsNullOrEmpty(path)) continue;
+                        if (!(AssetImporter.GetAtPath(path) is TextureImporter imp))
+                        {
+                            skipped.Add(tex.name);   // built into a model or a built-in texture: no settings of its own
+                            continue;
+                        }
+                        if (path.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)) continue;   // read-only package asset (shader ramps and such)
+                        var role = RoleOf(prop, imp);
+                        if (roles.ContainsKey(tex))
+                        {
+                            // A texture shown as color anywhere keeps color quality.
+                            if (role == QuestTextures.Role.Color) roles[tex] = role;
+                            continue;
+                        }
+                        roles[tex] = role;
+                        order.Add(tex);
+                    }
+                }
+            }
+
+            var plans = new List<QuestTextures.Plan>();
+            for (int i = 0; i < order.Count; i++)
+            {
+                EditorUtility.DisplayProgressBar(title, "Measuring detail of " + order[i].name, 0.7f * i / Mathf.Max(1, order.Count));
+                plans.Add(QuestTextures.Measure(order[i], roles[order[i]], o.quality, o.maxSize));
+            }
+            // Same budget as Create Quest Compatible Variant: Quest's 10 MB download limit, less room for meshes.
+            long budget = (long)(o.budgetMb * 1024 * 1024) - AvatarStats.MeshBytes(avatar.transform) / 2;
+            budget = Math.Max(budget, 2L * 1024 * 1024);
+            long natural = 0;
+            foreach (var pl in plans) natural += pl.Bytes;
+            QuestTextures.FitBudget(plans, budget);
+            for (int i = 0; i < plans.Count; i++)
+            {
+                EditorUtility.DisplayProgressBar(title, "Optimizing " + plans[i].tex.name + " for Quest", 0.7f + 0.3f * i / Mathf.Max(1, plans.Count));
+                QuestTextures.Apply(plans[i]);
+                rep.androidBytes += plans[i].Bytes;
+            }
+            if (rep.androidBytes < natural)
+                rep.notes.Add($"Textures were {natural / 1048576f:0.0} MB on Quest at full detail, so the least detailed ones were made smaller to fit {budget / 1048576f:0.0} MB.");
+            if (rep.androidBytes > budget)
+                rep.notes.Add("Even at their smallest the textures are over the Quest budget. Check the Optimizer's Measure exactly before uploading.");
+            if (skipped.Count > 0)
+                rep.notes.Add("Left as they are (built into a model file, so they have no texture settings of their own): " + string.Join(", ", skipped) + ".");
+            rep.textures = plans.Count;
+            AssetDatabase.SaveAssets();
+            return rep;
+        }
+
+        static QuestTextures.Role RoleOf(string prop, TextureImporter imp)
+        {
+            string p = prop.ToLowerInvariant();
+            if (imp.textureType == TextureImporterType.NormalMap || p.Contains("normal") || p.Contains("bump")) return QuestTextures.Role.Normal;
+            if (p.Contains("emission") || p.Contains("emissive") || p.Contains("glow")) return QuestTextures.Role.Emission;
+            if (!imp.sRGBTexture) return QuestTextures.Role.Mask;
+            return QuestTextures.Role.Color;
+        }
+
+        /// <summary>Objects tagged EditorOnly (or under one) aren't uploaded, so their textures don't count.</summary>
+        static bool EditorOnly(Transform t, Transform root)
+        {
+            for (var p = t; p != null; p = p.parent)
+            {
+                if (p.CompareTag("EditorOnly")) return true;
+                if (p == root) break;
+            }
+            return false;
+        }
+
         /// <summary>One material's outline, with the width, color, width mask and alpha its PC shader uses.</summary>
         static OutlineBuilder.Part MakePart(MaterialLook look, Material mat, int[] tris, float scale, List<Color> palette,
             Dictionary<(Texture, int), (float[] px, int w, int h)> masks, Dictionary<Texture, (float[] px, int w, int h)> alphas,

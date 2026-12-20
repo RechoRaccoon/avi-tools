@@ -18,7 +18,7 @@ namespace AviTools
         static GameObject s_LastMeasured;
 
         readonly Label m_Name;
-        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Fbx, m_Variant, m_Outlines;
+        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Fbx, m_Variant, m_Outlines, m_Textures;
         readonly Toggle m_SdkSteps;
         readonly VisualElement m_Size, m_Stats, m_Bones;
         readonly Label m_Overall, m_BonesHeader;
@@ -48,6 +48,9 @@ namespace AviTools
             m_Outlines = WideButton("Add Quest Outlines", "Adds outlines to the Name/Quest avatar matching the outline width and color of the Name/PC avatar's materials, the same way Create Quest Compatible Variant does. Nothing else is converted. Running it again replaces the outlines.",
                 () => { if (AvatarSession.Avatar != null) { QuestVariant.AddOutlines(AvatarSession.Avatar.gameObject); Schedule(); } });
             Add(m_Outlines);
+            m_Textures = WideButton("Optimize Quest Textures", "Runs only the texture optimizing step of Create Quest Compatible Variant on this avatar's own textures: each texture gets the smallest Android size that keeps its detail, with ASTC compression picked by what it's for, then the least detailed ones shrink until they fit the Quest download budget (Quest Variant Settings). Nothing is copied or converted, and PC settings aren't changed, so it looks the same on PC. Ctrl+Z doesn't undo texture settings.",
+                () => { if (AvatarSession.Avatar != null) { QuestVariant.OptimizeTextures(AvatarSession.Avatar.gameObject); Schedule(); } });
+            Add(m_Textures);
             m_Blender = WideButton("Open in Blender", "Opens Blender with a new scene holding this avatar: meshes, armature, blend shapes and textures, set up with Blender materials. Clothing linked with VRCFury Armature Link sits on the avatar's own bones. Objects hidden in Unity stay hidden. Nothing in Unity changes.",
                 () => { if (AvatarSession.Avatar != null) BlenderBridge.Open(AvatarSession.Avatar.gameObject); });
             Add(m_Blender);
@@ -149,6 +152,7 @@ namespace AviTools
             m_Variant.SetEnabled(avatar != null);
             m_Variant.style.display = avatar != null && avatar.name.EndsWith("/Quest", StringComparison.OrdinalIgnoreCase) ? DisplayStyle.None : DisplayStyle.Flex;
             m_Outlines.style.display = avatar != null && (avatar.name.EndsWith("/Quest", StringComparison.OrdinalIgnoreCase) || avatar.name.EndsWith("/PC", StringComparison.OrdinalIgnoreCase)) ? DisplayStyle.Flex : DisplayStyle.None;
+            m_Textures.SetEnabled(avatar != null);
             m_Measure.SetEnabled(avatar != null);
             m_Size.Clear();
             m_Stats.Clear();

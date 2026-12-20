@@ -153,6 +153,44 @@ namespace AviTools
             EditorUtility.DisplayDialog(title, msg, "OK");
         }
 
+        /// <summary>
+        /// Only the texture optimizing step of Create Quest Compatible Variant, on the picked avatar's own textures:
+        /// sets each one's Android size and compression. PC settings and everything else stay as they are.
+        /// </summary>
+        public static void OptimizeTextures(GameObject picked)
+        {
+            const string title = "Optimize Quest Textures";
+            if (picked == null || EditorUtility.IsPersistent(picked) || Application.isPlaying) return;
+            var root = AvatarSession.FindAvatarRoot(picked.transform).gameObject;
+
+            // Unsaved paint belongs in the textures before they are measured.
+            if (PaintSession.AnyDirty) PaintSession.SaveAll();
+
+            QuestConverter.Report report;
+            try
+            {
+                report = QuestConverter.OptimizeTextures(root, QuestOptions.Load());
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                EditorUtility.ClearProgressBar();
+                EditorUtility.DisplayDialog(title, "Something went wrong while optimizing the textures:\n\n" + e.Message + "\n\nTextures done before this keep their new Android settings; PC settings weren't touched.", "OK");
+                return;
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+
+            string msg = report.textures > 0
+                ? $"{report.textures} texture{(report.textures == 1 ? "" : "s")} on {root.name} set up for Quest (about {report.androidBytes / (1024f * 1024f):0.0} MB on Quest). PC settings are unchanged."
+                : $"{root.name} has no textures that can be optimized, so nothing was changed.";
+            if (report.notes.Count > 0) msg += "\n\n• " + string.Join("\n• ", report.notes);
+            Debug.Log("Avi Tools: " + msg.Replace("\n\n", " "), root);
+            EditorUtility.DisplayDialog(title, msg, "OK");
+        }
+
         /// <summary>The scene object with this name, preferring one beside the avatar.</summary>
         static GameObject FindPartner(GameObject root, string name)
         {
