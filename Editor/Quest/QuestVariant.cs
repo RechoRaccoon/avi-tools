@@ -153,6 +153,113 @@ namespace AviTools
             EditorUtility.DisplayDialog(title, msg, "OK");
         }
 
+        const string k_ObjectMenu = "GameObject/Add Outline to This Object";
+
+        [MenuItem(k_ObjectMenu, false, 4)]
+        static void ObjectMenu(MenuCommand cmd)
+        {
+            if (cmd.context != null && Selection.gameObjects.Length > 1 && cmd.context != Selection.activeGameObject) return;
+            var picked = new System.Collections.Generic.List<GameObject>(Selection.gameObjects);
+            if (picked.Count == 0 && cmd.context is GameObject go) picked.Add(go);
+            AddOutlineToObjects(picked);
+        }
+
+        [MenuItem(k_ObjectMenu, true)]
+        static bool ObjectMenuValid()
+        {
+            if (Application.isPlaying) return false;
+            foreach (var go in Selection.gameObjects)
+                if (!EditorUtility.IsPersistent(go) && go.GetComponentInChildren<Renderer>(true) != null) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Outlines just the picked objects (and what's under them) on a Name/Quest avatar, copying the size, color
+        /// and mask from the same object on Name/PC. Picking the object on the PC avatar outlines its Quest twin.
+        /// The rest of the Quest avatar is left as it is.
+        /// </summary>
+        public static void AddOutlineToObjects(System.Collections.Generic.List<GameObject> picked)
+        {
+            const string title = "Add Outline to This Object";
+            picked.RemoveAll(g => g == null || EditorUtility.IsPersistent(g));
+            if (picked.Count == 0 || Application.isPlaying) return;
+            var root = AvatarSession.FindAvatarRoot(picked[0].transform).gameObject;
+            SplitName(root.name, out string baseName, out string suffix);
+            bool isQuest = string.Equals(suffix, "Quest", StringComparison.OrdinalIgnoreCase);
+            bool isPc = string.Equals(suffix, "PC", StringComparison.OrdinalIgnoreCase);
+            var quest = isQuest ? root : isPc ? FindPartner(root, baseName + "/Quest") : null;
+            var pc = isPc ? root : isQuest ? FindPartner(root, baseName + "/PC") : null;
+            if (quest == null || pc == null)
+            {
+                EditorUtility.DisplayDialog(title, $"This needs both \"{baseName}/PC\" and \"{baseName}/Quest\" in the scene. The outline is copied from the same object on the PC avatar.\n\nNothing was changed.", "OK");
+                return;
+            }
+            if (QuestConverter.FindToonStandard() == null)
+            {
+                EditorUtility.DisplayDialog(title, "VRChat's Toon Standard shader wasn't found in this project. Update the VRChat SDK (3.8.1 or newer) in the Creator Companion, then try again.\n\nNothing was changed.", "OK");
+                return;
+            }
+
+            // The Quest renderers to outline: the picked objects and their children, or their Quest twins by path.
+            var only = new System.Collections.Generic.HashSet<Renderer>();
+            var missing = new System.Collections.Generic.List<string>();
+            foreach (var g in picked)
+            {
+                var t = g.transform;
+                if (AvatarSession.FindAvatarRoot(t).gameObject != root) continue;
+                if (isPc)
+                {
+                    string path = AnimationUtility.CalculateTransformPath(t, pc.transform);
+                    t = path.Length == 0 ? quest.transform : quest.transform.Find(path);
+                    if (t == null) { missing.Add(g.name); continue; }
+                }
+                foreach (var r in t.GetComponentsInChildren<Renderer>(true))
+                    if (r is SkinnedMeshRenderer || r is MeshRenderer) only.Add(r);
+            }
+            if (only.Count == 0)
+            {
+                string why = missing.Count > 0
+                    ? $"{string.Join(", ", missing)} has no object at the same place on {quest.name}. Right-click the object on the Quest avatar instead."
+                    : "There's no mesh on the picked object.";
+                EditorUtility.DisplayDialog(title, why + "\n\nNothing was changed.", "OK");
+                return;
+            }
+
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName(title);
+            int group = Undo.GetCurrentGroup();
+            QuestConverter.Report report;
+            try
+            {
+                report = QuestConverter.AddOutlines(quest, pc, QuestFolder(quest, baseName), QuestOptions.Load(), only);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                EditorUtility.ClearProgressBar();
+                EditorUtility.DisplayDialog(title, "Something went wrong while adding the outline:\n\n" + e.Message + "\n\nCtrl+Z undoes any part that was changed.", "OK");
+                return;
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+                Undo.CollapseUndoOperations(group);
+            }
+
+            var names = new System.Collections.Generic.List<string>();
+            foreach (var r in only) names.Add(r.name);
+            string list = string.Join(", ", names);
+            string msg = report.outlined > 0
+                ? $"Outline added to {list} on {quest.name}, matching {pc.name}."
+                : $"No outline was added to {list}.";
+            if (report.notes.Count > 0) msg += "\n\n• " + string.Join("\n• ", report.notes);
+            Debug.Log("Avi Tools: " + msg.Replace("\n\n", " "), quest);
+            if (report.outlined > 0 && report.notes.Count == 0 && SceneView.lastActiveSceneView != null)
+                SceneView.lastActiveSceneView.ShowNotification(new GUIContent(msg), 3f);
+            else
+                EditorUtility.DisplayDialog(title, msg, "OK");
+        }
+
         /// <summary>
         /// Only the texture optimizing step of Create Quest Compatible Variant, on the picked avatar's own textures:
         /// sets each one's Android size and compression. PC settings and everything else stay as they are.

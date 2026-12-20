@@ -369,7 +369,11 @@ namespace AviTools
         /// gets the outline, so a different, Quest-optimized mesh works too, at the PC outline's size. An outline
         /// added before is replaced, not doubled. Only the Quest avatar's meshes and materials change.
         /// </summary>
-        public static Report AddOutlines(GameObject quest, GameObject pc, string folder, QuestOptions o)
+        /// <remarks>
+        /// With <paramref name="only"/>, just those Quest renderers get an outline (one object that was missed). The
+        /// Quest avatar's existing outline material is reused when its colors cover theirs, so no extra material.
+        /// </remarks>
+        public static Report AddOutlines(GameObject quest, GameObject pc, string folder, QuestOptions o, ICollection<Renderer> only = null)
         {
             var rep = new Report();
             var shader = FindToonStandard();
@@ -377,6 +381,11 @@ namespace AviTools
                 throw new InvalidOperationException("VRChat's Toon Standard shader wasn't found. Update the VRChat SDK (3.8.1 or newer) in the Creator Companion, then try again.");
 
             var pairs = PairRenderers(quest, pc, out var unmatched);
+            if (only != null)
+            {
+                pairs.RemoveAll(x => !only.Contains(x.q));
+                unmatched.RemoveAll(n => { foreach (var r in only) if (r != null && r.name == n) return false; return true; });
+            }
 
             var looks = new Dictionary<Material, MaterialLook>();
             var palette = new List<Color>();
@@ -388,12 +397,31 @@ namespace AviTools
                     looks[m] = look;
                     if (look.outline && !palette.Contains(look.outlineColor)) palette.Add(look.outlineColor);
                 }
-            if (palette.Count == 0) return rep;
+            if (palette.Count == 0)
+            {
+                if (only != null)
+                {
+                    if (unmatched.Count > 0) rep.notes.Add("No PC mesh found to copy the outline from for " + string.Join(", ", unmatched) + ".");
+                    if (pairs.Count > 0) rep.notes.Add("The matching PC object has no outline turned on in its materials.");
+                }
+                return rep;
+            }
 
             string matDir = ProjectIO.EnsureFolder(folder + "/Materials");
             string texDir = ProjectIO.EnsureFolder(folder + "/Textures");
             string meshDir = ProjectIO.EnsureFolder(folder + "/Meshes");
-            var outlineMat = OutlineMaterial(quest.name, palette, shader, FindRamp(), matDir, texDir);
+            Material outlineMat = null;
+            if (only != null)
+            {
+                outlineMat = ExistingOutlineMaterial(quest, only, palette, out var existing);
+                if (outlineMat != null) palette = existing;
+            }
+            if (outlineMat == null)
+            {
+                string matName = quest.name;
+                if (only != null) foreach (var r in only) if (r != null) { matName = quest.name + " " + r.name; break; }
+                outlineMat = OutlineMaterial(matName, palette, shader, FindRamp(), matDir, texDir);
+            }
             var masks = new Dictionary<(Texture, int), (float[] px, int w, int h)>();
             var alphas = new Dictionary<Texture, (float[] px, int w, int h)>();
             var noOutline = new List<string>();
@@ -536,6 +564,69 @@ namespace AviTools
             float union = a.size.x * a.size.y * a.size.z + b.size.x * b.size.y * b.size.z - inter;
             return union > 1e-12f ? inter / union : 0f;
         }
+
+        /// <summary>
+        /// An outline material already on the Quest avatar (outside <paramref name="skip"/>) whose palette has every
+        /// color in <paramref name="wanted"/>. <paramref name="palette"/> then lists that texture's colors in its
+        /// order, with the wanted colors' exact values in their places, so the hull's palette UVs land on them.
+        /// </summary>
+        static Material ExistingOutlineMaterial(GameObject quest, ICollection<Renderer> skip, List<Color> wanted, out List<Color> palette)
+        {
+            palette = null;
+            var seen = new HashSet<Material>();
+            foreach (var r in quest.GetComponentsInChildren<Renderer>(true))
+            {
+                if (skip.Contains(r)) continue;
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (!IsOutlineMaterial(m) || !seen.Add(m)) continue;
+                    var colors = PaletteColors(m, out int width);
+                    if (colors == null) continue;
+                    var list = new List<Color>();
+                    foreach (var c in colors) list.Add(c);
+                    bool all = true;
+                    foreach (var w in wanted)
+                    {
+                        Color32 wc = w;
+                        int at = list.FindIndex(c => { Color32 cc = c; return cc.r == wc.r && cc.g == wc.g && cc.b == wc.b; });
+                        if (at < 0) { all = false; break; }
+                        list[at] = w;
+                    }
+                    if (!all || PaletteWidth(list.Count) != width) continue;
+                    palette = list;
+                    return m;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The distinct colors of an outline material's palette texture, read from its PNG (so it needn't be
+        /// readable), without the copies of the last color that pad it to a power of two. Null if it can't be read.
+        /// </summary>
+        static List<Color32> PaletteColors(Material m, out int width)
+        {
+            width = 0;
+            var tex = m.HasProperty("_MainTex") ? m.GetTexture("_MainTex") : null;
+            string path = tex != null ? AssetDatabase.GetAssetPath(tex) : null;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            var t = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
+            try
+            {
+                if (!t.LoadImage(File.ReadAllBytes(path)) || t.width < 1) return null;
+                var px = t.GetPixels32();
+                int w = t.width, y = t.height / 2;
+                var row = new List<Color32>();
+                for (int x = 0; x < w; x++) row.Add(px[y * w + x]);
+                int n = w;
+                while (n > 1 && Same(row[n - 1], row[n - 2])) n--;
+                width = w;
+                return row.GetRange(0, n);
+            }
+            finally { Object.DestroyImmediate(t); }
+        }
+
+        static bool Same(Color32 a, Color32 b) => a.r == b.r && a.g == b.g && a.b == b.b;
 
         static bool IsOutlineMaterial(Material m)
         {
