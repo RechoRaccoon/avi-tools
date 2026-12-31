@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -57,6 +58,19 @@ namespace AviTools
             m_Fbx = WideButton("Export FBX (Blender / Resonite)", "Saves the avatar as an FBX in one click, built by Blender in the background: clothing and accessories linked with VRCFury Armature Link (or Modular Avatar Merge Armature) are joined to the avatar's own bones, and props parented under bones ride on them, so everything moves together for animating or in Resonite. Textures are embedded. Objects hidden in Unity are left out. Nothing in Unity changes.",
                 () => { if (AvatarSession.Avatar != null) BlenderBridge.ExportFbx(AvatarSession.Avatar.gameObject); });
             Add(m_Fbx);
+            var styleField = new EnumField("Style", BlenderBridge.CurrentStyle)
+            {
+                tooltip = "How the avatar's materials look in Blender, for both buttons above.\n\n" +
+                          "Toon: live toon shading like Poiyomi, a two-tone light step with the material's shadow color, glow and outlines.\n\n" +
+                          "Shaded: realistic shading, with light falloff, soft self-shadows, soft sheen on fur, hair and cloth, glow and outlines.\n\n" +
+                          "An FBX keeps the textures, glow and how shiny each material is (it can't hold node setups or outlines).",
+            };
+            styleField.style.marginLeft = 0;
+            styleField.style.marginRight = 0;
+            styleField.style.marginTop = 4;
+            styleField.labelElement.style.minWidth = 40;
+            styleField.RegisterValueChangedCallback(e => BlenderBridge.CurrentStyle = (BlenderBridge.Style)e.newValue);
+            Add(styleField);
 
             Add(UIUtil.Separator());
             Add(Header("Upload size"));

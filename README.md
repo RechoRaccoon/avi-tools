@@ -52,6 +52,13 @@ The Avatar Painter window and the Scene view painting work on the same layers. P
 
 In the Avi Tools panel's Optimizer section, **Open in Blender** builds the avatar in a new Blender scene and **Export FBX** saves it as an FBX. Nothing is baked: Blender gets the material's own textures and settings, and builds live shaders that react to Blender's lights.
 
+**Style** (under the two buttons) picks how materials look, for both buttons:
+
+- **Toon**: live toon shading like Poiyomi (below).
+- **Shaded**: realistic shading. Light falls off smoothly, the avatar shadows itself softly, fur, hair, cloth and skin get a soft highlight and sheen along their edges, and eyes and other hard parts a tighter shine. Glow and outlines are kept. EEVEE's soft shadows and light bounce are switched on.
+
+An FBX keeps the textures, glow and how shiny each material is in the chosen style; it can't hold Blender node setups or outlines.
+
 - **Toon shader like Poiyomi and lilToon** (in Material Preview and EEVEE). Each toon material gets a node setup that works like the Unity shader: albedo (texture, tint and the material's color adjustment: hue shift, saturation, brightness, gamma) times the shadow color on the side turned away from the light, or white on the lit side, with the material's shadow border, blur and strength (and shade map). That is times the scene light's color and brightness, kept between the material's minimum and maximum brightness. On top of that come rim light, matcaps (replace, multiply and add, with masks) and glow. Bright scenes look bright and dark scenes dark, as they would in Unity.
 - **Emission**: every glow layer comes across (Poiyomi's up to four emission slots with their maps, masks, colors and strengths, lilToon's two, or the one emission of other shaders). Glow isn't darkened by the scene's light, so glowing parts such as eyes or paw pads stay bright in a dark scene.
 - **Outlines** are added as an inverted shell (a Solidify modifier named *Outline*) in the outline's color and size.

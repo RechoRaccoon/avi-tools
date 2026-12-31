@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.3
+
+- **Style choice for Open in Blender and Export FBX**: a **Style** dropdown under the two buttons.
+  - **Toon** (as before): live toon shading like Poiyomi.
+  - **Shaded**: realistic shading, with smooth light falloff, soft self-shadows, soft sheen on fur, hair, cloth and skin, and a tighter shine on eyes and other hard parts. Glow and outlines are kept, and EEVEE's soft shadows and light bounce are switched on.
+  - The FBX gets the chosen style's material values (how rough and shiny each material is).
+- **Materials set to Cull Front in Unity** come out right in Blender: their faces are turned around so Blender hides the same side Unity does.
+
 ## 0.5.2
 
 - **Fixed: Export FBX only had the armature, no meshes**, for an avatar that is switched off in the scene (one of several versions kept side by side). Meshes were left out as "hidden" when the avatar itself was off. Only objects switched off inside the avatar count as hidden now.

@@ -26,9 +26,28 @@ namespace AviTools
 
         // ------------------------------------------------------------------ manifest (read by the Python script)
 
+        /// <summary>How materials look in Blender (and in an exported FBX).</summary>
+        public enum Style
+        {
+            /// <summary>Live toon shading like Poiyomi: a two-tone light step, unlit look, no self-shadows.</summary>
+            Toon,
+            /// <summary>Realistic shading: light falloff, soft self-shadows, sheen on soft surfaces. Outlines kept.</summary>
+            Shaded,
+        }
+
+        const string k_StylePref = "AviTools.BlenderStyle";
+
+        /// <summary>The style Open in Blender and Export FBX use, remembered between sessions.</summary>
+        public static Style CurrentStyle
+        {
+            get => (Style)Mathf.Clamp(EditorPrefs.GetInt(k_StylePref, (int)Style.Toon), 0, 1);
+            set => EditorPrefs.SetInt(k_StylePref, (int)value);
+        }
+
         [Serializable] class Manifest
         {
             public string name;
+            public string style = "toon";   // "toon" or "shaded"
             public List<BoneJ> bones = new List<BoneJ>();
             public List<MatJ> materials = new List<MatJ>();
             public List<MeshJ> meshes = new List<MeshJ>();
@@ -493,7 +512,7 @@ namespace AviTools
 
         static void Export(GameObject avatar, string dir, string title, bool forFbx)
         {
-            var man = new Manifest { name = avatar.name.Replace('/', ' ') };
+            var man = new Manifest { name = avatar.name.Replace('/', ' '), style = CurrentStyle == Style.Shaded ? "shaded" : "toon" };
 
             // Clothing and accessories joined by VRCFury Armature Link or Modular Avatar Merge Armature are folded
             // onto the avatar's own bones (or parented under them), so they move with the body in Blender instead
@@ -1152,6 +1171,8 @@ import numpy as np
 
 D = os.path.dirname(os.path.abspath(__file__))
 man = json.load(open(os.path.join(D, 'avatar.json'), encoding='utf-8'))
+# 'toon': live toon shading like Poiyomi. 'shaded': realistic light falloff and soft self-shadows. Both keep outlines.
+STYLE = man.get('style') or 'toon'
 
 # Export FBX passes: -- --fbx <path>. Blender then runs without a window, builds the avatar in an empty file and
 # writes the FBX.
@@ -1173,6 +1194,11 @@ else:
     if win is not None:
         win.scene = scene
 vl = scene.view_layers[0]
+if not EXPORT and STYLE == 'shaded':
+    # Shaded style: soft shadows and screen-space light bounce in EEVEE.
+    for attr, val in (('use_shadows', True), ('use_raytracing', True), ('use_fast_gi', True), ('fast_gi_distance', 0.3)):
+        try: setattr(scene.eevee, attr, val)
+        except Exception: pass
 if not EXPORT:
     # Unity shows plain sRGB colors (no film look): Blender's default AgX view makes colors duller and turns
     # bright glow pale, so the scene uses the Standard view to look like Unity.
@@ -1430,9 +1456,19 @@ for m in man['materials']:
     else:
         setin(bsdf, list(albedo if albedo is not None else col), 'Base Color')
     if m['toon']:
-        # Toon shaders aren't shiny: in Cycles (and the FBX) a matte surface is closest to them.
-        setin(bsdf, 1.0, 'Roughness')
-        setin(bsdf, 0.0, 'Specular IOR Level', 'Specular')
+        if STYLE == 'shaded':
+            # Shaded style: soft surfaces (fur, hair, cloth, skin) get a broad, soft highlight and sheen along the
+            # edges; eyes and other hard parts a tighter shine.
+            hard = any(k in m['name'].lower() for k in ('eye', 'iris', 'pupil', 'glass', 'metal', 'lens', 'tooth', 'teeth', 'claw', 'nail'))
+            setin(bsdf, 0.45 if hard else 0.75, 'Roughness')
+            setin(bsdf, 0.45 if hard else 0.25, 'Specular IOR Level', 'Specular')
+            if not hard:
+                setin(bsdf, 0.6, 'Sheen Weight', 'Sheen')
+                setin(bsdf, 0.45, 'Sheen Roughness')
+        else:
+            # Toon shaders aren't shiny: in Cycles (and the FBX) a matte surface is closest to them.
+            setin(bsdf, 1.0, 'Roughness')
+            setin(bsdf, 0.0, 'Specular IOR Level', 'Specular')
 
     alpha_out = None
     if m['cutout'] or m['transparent']:
@@ -1499,7 +1535,7 @@ for m in man['materials']:
             if ecol is not None:
                 put(nt, ecol, glow)
 
-    if m['toon'] and not EXPORT:
+    if m['toon'] and not EXPORT and STYLE == 'toon':
         # Material Preview / EEVEE: a toon shader like Poiyomi's, lit by the scene. Like Poiyomi, the color is
         # albedo x (shadow color on the side turned away from the light, white on the lit side) x the light's color
         # and brightness (between the material's minimum and maximum brightness), plus rim light, matcaps and glow.
@@ -1792,8 +1828,9 @@ for mj in man['meshes']:
     if not EXPORT:
         # Toon shaders keep the shaded side at the shadow color times the light; Blender's cast shadows of the avatar
         # on itself (hair on the face, an arm on the body) would turn those parts almost black instead.
-        try: obj.visible_shadow = False
-        except Exception: pass
+        if STYLE == 'toon':
+            try: obj.visible_shadow = False
+            except Exception: pass
         try:
             add_outline(obj, me, mj, tmat, idx)
         except Exception as e:
