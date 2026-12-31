@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- **Fixed: Blender materials came out blown-out white and black.** The bake that renders Poiyomi and other toon materials for Blender was lit by the scene's skybox lighting instead of the even light it asked for, because Unity's ambient light (the ambient probe) doesn't follow changes made by a script. Surfaces facing up turned white and the rest went black. The bake now sets the ambient light itself, and renders each part with a light from six directions, keeping each texel's fully lit color, so the texture shows the material's real colors all over instead of one side in toon shadow.
+- **Fixed: Bake Shaders for Quest ignored its Ambient setting** for the same reason. The ambient light now really is the one you set, whatever the scene's skybox.
+
 ## 0.5.0
 
 - **Avi Creator Essentials is part of Avi Tools now.** Every Avi Creator Essentials tool (Avatar Painter, Bone Posing, Outline & Optimize, Bake Shaders for Quest, Mute Toggle, Copy Pose, Ear Shaper, Tail Shaper, Polygon Hider, Flatten Material, Bake Local Pos to UV, Fill Mask Shape) comes with Avi Tools, in the same menus as before. One package and one update button.

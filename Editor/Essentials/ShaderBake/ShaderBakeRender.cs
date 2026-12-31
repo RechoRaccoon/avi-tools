@@ -346,6 +346,7 @@ namespace AviCreatorEssentials
             var prevAmbientMode = RenderSettings.ambientMode;
             var prevAmbientLight = RenderSettings.ambientLight;
             var prevAmbientIntensity = RenderSettings.ambientIntensity;
+            var prevAmbientProbe = RenderSettings.ambientProbe;
             var prevFog = RenderSettings.fog;
             Texture2D result = null;
             try
@@ -353,6 +354,12 @@ namespace AviCreatorEssentials
                 RenderSettings.ambientMode = AmbientMode.Flat;
                 RenderSettings.ambientLight = rig.ambient;
                 RenderSettings.ambientIntensity = 1f;
+                // Shaders read ambient light from the ambient probe, which Unity only rebuilds from the ambient
+                // settings when lighting is baked. Left alone, the bake was lit by the scene's skybox probe (bright
+                // from above, dark from below) instead of the rig's flat ambient.
+                var flat = new SphericalHarmonicsL2();
+                flat.AddAmbientLight(APUtil.LinearProject ? rig.ambient.linear : rig.ambient);
+                RenderSettings.ambientProbe = flat;
                 RenderSettings.fog = false;
                 cam.Render();
                 var prev = RenderTexture.active;
@@ -367,6 +374,7 @@ namespace AviCreatorEssentials
                 RenderSettings.ambientMode = prevAmbientMode;
                 RenderSettings.ambientLight = prevAmbientLight;
                 RenderSettings.ambientIntensity = prevAmbientIntensity;
+                RenderSettings.ambientProbe = prevAmbientProbe;
                 RenderSettings.fog = prevFog;
                 APUtil.Release(ref rt);
                 Object.DestroyImmediate(meshGo);

@@ -897,8 +897,7 @@ namespace AviTools
         static bool BakeLook(Material m, MaterialLook look, List<(Renderer renderer, Mesh mesh, int submesh)> users, string dir, MatJ j)
         {
             int size = look.mainTex != null ? Mathf.Max(look.mainTex.width, look.mainTex.height) : 1024;
-            size = Mathf.Clamp(Mathf.NextPowerOfTwo(size), 512, 4096);
-            var rig = new AviCreatorEssentials.ShaderBakeRender.BakeRig { lightIntensity = 0f, ambient = Color.white };
+            size = Mathf.Clamp(Mathf.NextPowerOfTwo(size), 512, 2048);
 
             var lights = new List<Light>();
             foreach (var l in UnityEngine.Object.FindObjectsOfType<Light>())
@@ -911,7 +910,7 @@ namespace AviTools
                 foreach (var (_, mesh, submesh) in users)
                 {
                     if (mesh == null || !seen.Add((mesh, submesh))) continue;
-                    var pair = AviCreatorEssentials.ShaderBakeRender.Bake(m, mesh, submesh, size, rig, out _);
+                    var pair = BakeFullyLit(m, mesh, submesh, size);
                     if (pair == null) continue;
                     if (color == null)
                     {
@@ -978,6 +977,65 @@ namespace AviTools
                 j.emission = new[] { 1f, 1f, 1f };
             }
             return true;
+        }
+
+        static readonly Vector3[] s_LightDirs =
+        {
+            Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back,
+        };
+
+        /// <summary>
+        /// One mesh part rendered fully lit. A toon shader splits a surface into a lit side and a shadow side, so a
+        /// single light leaves half the model in shadow in the texture. The part is rendered with a light from each
+        /// of six directions and every texel keeps its brightest render, the one where its side faced the light:
+        /// the colors the shader shows in full light, everywhere. Glow keeps its strongest value.
+        /// </summary>
+        static AviCreatorEssentials.ShaderBakeRender.BakedPair BakeFullyLit(Material m, Mesh mesh, int submesh, int size)
+        {
+            AviCreatorEssentials.ShaderBakeRender.BakedPair best = null;
+            Color32[] bp = null, bg = null;
+            int[] bl = null;
+            foreach (var d in s_LightDirs)
+            {
+                var rig = new AviCreatorEssentials.ShaderBakeRender.BakeRig { lightDir = d, lightIntensity = 1f, ambient = new Color(0.25f, 0.25f, 0.25f) };
+                var pair = AviCreatorEssentials.ShaderBakeRender.Bake(m, mesh, submesh, size, rig, out _);
+                if (pair == null) break;
+                var px = pair.baseTex.GetPixels32();
+                var gx = pair.emission != null ? pair.emission.GetPixels32() : null;
+                if (best == null)
+                {
+                    best = pair;
+                    bp = px;
+                    bg = gx;
+                    bl = new int[px.Length];
+                    for (int i = 0; i < px.Length; i++) bl[i] = px[i].r * 30 + px[i].g * 59 + px[i].b * 11;
+                    continue;
+                }
+                if (gx != null && bg == null) bg = new Color32[px.Length];
+                for (int i = 0; i < px.Length && i < bp.Length; i++)
+                {
+                    if (!pair.covered[i]) continue;
+                    int luma = px[i].r * 30 + px[i].g * 59 + px[i].b * 11;
+                    if (!best.covered[i] || luma > bl[i]) { bp[i] = px[i]; bl[i] = luma; best.covered[i] = true; }
+                    if (gx != null)
+                    {
+                        var g = bg[i];
+                        bg[i] = new Color32((byte)Mathf.Max(g.r, gx[i].r), (byte)Mathf.Max(g.g, gx[i].g), (byte)Mathf.Max(g.b, gx[i].b), 255);
+                    }
+                }
+                UnityEngine.Object.DestroyImmediate(pair.baseTex);
+                if (pair.emission != null) UnityEngine.Object.DestroyImmediate(pair.emission);
+            }
+            if (best == null) return null;
+            best.baseTex.SetPixels32(bp);
+            best.baseTex.Apply(false);
+            if (bg != null)
+            {
+                if (best.emission == null) best.emission = new Texture2D(best.baseTex.width, best.baseTex.height, TextureFormat.RGBA32, false, false);
+                best.emission.SetPixels32(bg);
+                best.emission.Apply(false);
+            }
+            return best;
         }
 
         static int s_FileCounter;
