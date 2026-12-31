@@ -68,6 +68,13 @@ An FBX keeps the textures, glow and how shiny each material is in the chosen sty
 - **FBX**: plain meshes and a simple material with the texture, which imports anywhere. An FBX can't hold a tint, so the tint is applied to a copy of the texture for the FBX only.
 - Objects switched off inside the avatar stay hidden (and are left out of an FBX). The avatar itself may be switched off in the scene, for example when you keep several versions of it side by side.
 
+## Convert to Shaded (VRChat)
+
+The **Convert to Shaded (VRChat)** button under the Blender buttons gives the selected avatar the Shaded look in VRChat. It never changes or deletes your materials: it makes new ones in `Assets/Avi Tools/Shaded/<avatar> PC` (or `Quest`) and puts them on the avatar. Ctrl+Z puts the old ones back, and so does dragging them back on.
+
+- **PC** (avatar named `Name/PC`, or the panel set to PC): the **AviTools/Shaded** shader, made for this. It has smooth light falloff, a soft shine, sheen along the edges of fur, hair and cloth (eyes and other hard parts get a tighter shine), the material's glow (two emission layers with masks) and its outline color and width. Transparent materials use **AviTools/Shaded Transparent**, and cutout materials keep their cutout. It declares VRChat's fallback for people who block custom shaders.
+- **Quest** (avatar named `Name/Quest`, or the panel set to Quest): Quest only allows VRChat's own shaders, so the new materials use **Toon Standard** with its *Realistic Very Soft* shading, the closest it gets. Outlines Avi Tools added to the Quest avatar are kept; if it has none yet, use **Add Quest Outlines**.
+
 ## Ear Shaper
 
 Open it from **Tools › Avi Creator Essentials › Ear Shaper (Bunny Ears)…**, or right-click a mesh in the Hierarchy › **Avi Creator Essentials › Reshape Ears…**. It reshapes ears (for example cat ears into bunny ears) on the mesh itself, without touching bones, bone weights or UVs.

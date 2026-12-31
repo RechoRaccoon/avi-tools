@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4
+
+- **Convert to Shaded (VRChat)**: a new button under the Blender buttons gives the selected avatar the Shaded look in VRChat. Your materials aren't changed or deleted; new ones are made in Assets/Avi Tools/Shaded and put on the avatar (Ctrl+Z puts the old ones back).
+  - **PC** (Name/PC): the new **AviTools/Shaded** shader: smooth light falloff, a soft shine, sheen on fur, hair and cloth, glow (two emission layers with masks) and outlines in each material's color and width. A see-through version is used for transparent materials.
+  - **Quest** (Name/Quest): VRChat's Toon Standard with its Realistic Very Soft shading, keeping the Quest outlines Avi Tools added.
+  - Avatars named neither way follow the panel's PC / Quest switch.
+
 ## 0.5.3
 
 - **Style choice for Open in Blender and Export FBX**: a **Style** dropdown under the two buttons.

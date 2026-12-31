@@ -779,7 +779,7 @@ namespace AviTools
         }
 
         /// <summary>Fills a Toon Standard material. Every value is set explicitly, so nothing is left at a default that changes the look (a black emission color hiding the map, or a white one with no map lighting up the whole avatar).</summary>
-        static void Setup(Material m, Texture main, Color color, Vector2 mainScale, Vector2 mainOffset,
+        internal static void Setup(Material m, Texture main, Color color, Vector2 mainScale, Vector2 mainOffset,
             Texture normal, float normalScale, Vector2 nScale, Vector2 nOffset,
             Texture emission, Color emissionColor, Vector2 eScale, Vector2 eOffset, int cull, Texture ramp)
         {
@@ -876,7 +876,7 @@ namespace AviTools
         }
 
         /// <summary>Toon Standard's built-in "Realistic Very Soft" shadow ramp, wherever the SDK keeps it.</summary>
-        static Texture FindRamp()
+        internal static Texture FindRamp()
         {
             Texture fallback = null;
             foreach (var guid in AssetDatabase.FindAssets("t:Texture2D Soft"))

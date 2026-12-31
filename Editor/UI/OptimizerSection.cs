@@ -19,7 +19,7 @@ namespace AviTools
         static GameObject s_LastMeasured;
 
         readonly Label m_Name;
-        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Fbx, m_Variant, m_Outlines, m_Textures;
+        readonly Button m_Quest, m_Pc, m_Measure, m_Blender, m_Fbx, m_Shaded, m_Variant, m_Outlines, m_Textures;
         readonly Toggle m_SdkSteps;
         readonly VisualElement m_Size, m_Stats, m_Bones;
         readonly Label m_Overall, m_BonesHeader;
@@ -71,6 +71,9 @@ namespace AviTools
             styleField.labelElement.style.minWidth = 40;
             styleField.RegisterValueChangedCallback(e => BlenderBridge.CurrentStyle = (BlenderBridge.Style)e.newValue);
             Add(styleField);
+            m_Shaded = WideButton("Convert to Shaded (VRChat)", "Gives this avatar new materials with the Shaded look, made for VRChat. Name/PC: the Avi Tools Shaded shader, with smooth light, a soft shine, sheen on soft surfaces, glow and outlines. Name/Quest: VRChat's Toon Standard with its Realistic Very Soft shading, the closest Quest allows. Avatars named neither way follow the PC / Quest switch above. The current materials aren't changed or deleted: new ones are made in Assets/Avi Tools/Shaded and put on the avatar, and Ctrl+Z puts the old ones back.",
+                () => { if (AvatarSession.Avatar != null) ShadedConverter.Convert(AvatarSession.Avatar.gameObject, Mobile); });
+            Add(m_Shaded);
 
             Add(UIUtil.Separator());
             Add(Header("Upload size"));
@@ -163,6 +166,7 @@ namespace AviTools
             m_Name.text = avatar != null ? avatar.name : "Pick an avatar in the Scene view or Hierarchy";
             m_Blender.SetEnabled(avatar != null);
             m_Fbx.SetEnabled(avatar != null);
+            m_Shaded.SetEnabled(avatar != null);
             m_Variant.SetEnabled(avatar != null);
             m_Variant.style.display = avatar != null && avatar.name.EndsWith("/Quest", StringComparison.OrdinalIgnoreCase) ? DisplayStyle.None : DisplayStyle.Flex;
             m_Outlines.style.display = avatar != null && (avatar.name.EndsWith("/Quest", StringComparison.OrdinalIgnoreCase) || avatar.name.EndsWith("/PC", StringComparison.OrdinalIgnoreCase)) ? DisplayStyle.Flex : DisplayStyle.None;
