@@ -22,7 +22,8 @@ half4 _EmissionColor2;
 
 struct Input
 {
-    float2 uv0;
+    // Not named uv...: surface shaders read Input fields starting with "uv" as "the UV of the texture named after it".
+    float2 aviTexcoord;
 };
 
 struct SurfaceOutputAvi
@@ -40,14 +41,14 @@ struct SurfaceOutputAvi
 void AviVert(inout appdata_full v, out Input o)
 {
     UNITY_INITIALIZE_OUTPUT(Input, o);
-    o.uv0 = v.texcoord.xy;
+    o.aviTexcoord = v.texcoord.xy;
 }
 
 #define AVI_UV(uv, st) ((uv) * (st).xy + (st).zw)
 
 void AviSurf(Input IN, inout SurfaceOutputAvi o)
 {
-    float2 uv = IN.uv0;
+    float2 uv = IN.aviTexcoord;
     fixed4 c = tex2D(_MainTex, AVI_UV(uv, _MainTex_ST)) * _Color;
 #ifndef AVI_TRANSPARENT
     clip(c.a - _Cutoff);   // _Cutoff 0: opaque (nothing is below 0)

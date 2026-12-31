@@ -24,7 +24,7 @@ namespace AviCreatorEssentials
             {
                 var info = PackageInfo.FindForAssembly(typeof(UpdateChecker).Assembly);
                 if (info != null && !string.IsNullOrEmpty(info.version)) return info.version;
-                return "0.5.4";
+                return "0.5.5";
             }
         }
         // Avi Creator Essentials is part of Avi Tools now: updates come from the Avi Tools repository and listing.

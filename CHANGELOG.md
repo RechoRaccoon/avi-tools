@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.5
+
+- **Fixed: Convert to Shaded made PC avatars pink.** The AviTools/Shaded shaders didn't compile ("unexpected integer constant"): a field named like a texture UV made Unity's surface shader code look for a texture called "0". Materials made with 0.5.4 work as soon as the shaders compile, so there's no need to convert again.
+
 ## 0.5.4
 
 - **Convert to Shaded (VRChat)**: a new button under the Blender buttons gives the selected avatar the Shaded look in VRChat. Your materials aren't changed or deleted; new ones are made in Assets/Avi Tools/Shaded and put on the avatar (Ctrl+Z puts the old ones back).
