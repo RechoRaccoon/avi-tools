@@ -50,12 +50,16 @@ The Avatar Painter window and the Scene view painting work on the same layers. P
 
 ## Open in Blender / Export FBX
 
-In the Avi Tools panel's Optimizer section, **Open in Blender** builds the avatar in a new Blender scene and **Export FBX** saves it as an FBX. Materials are made to look like they do in Unity:
+In the Avi Tools panel's Optimizer section, **Open in Blender** builds the avatar in a new Blender scene and **Export FBX** saves it as an FBX. Nothing is baked: Blender gets the material's own textures and settings, and builds live shaders that react to Blender's lights.
 
-- Colors and tints come across exactly. Unity's colors are converted to the linear values Blender expects, and a tint is applied to the texture itself, so the FBX keeps it too.
-- Toon shaders (Poiyomi, lilToon, UTS, VRChat Toon Standard) are rendered with their own shader in Unity, in even light, into the texture Blender gets. That way color adjustments, hue shifts, decals, RGB masks, matcaps and rim light all show up. Emission is baked to its own texture.
-- In the opened Blender scene, toon materials are shaded like a toon shader in Material Preview and EEVEE: a soft two-tone light step and no shine. Outlines are added as an inverted shell (a Solidify modifier named *Outline*) in the outline's color and size. Cycles uses a matte Principled BSDF.
-- The FBX gets plain meshes and a simple material with the texture, so it imports cleanly anywhere.
+- **Toon shader like Poiyomi and lilToon** (in Material Preview and EEVEE). Each toon material gets a node setup that works like the Unity shader: albedo (texture, tint and the material's color adjustment: hue shift, saturation, brightness, gamma) times the shadow color on the side turned away from the light, or white on the lit side, with the material's shadow border, blur and strength (and shade map). That is times the scene light's color and brightness, kept between the material's minimum and maximum brightness. On top of that come rim light, matcaps (replace, multiply and add, with masks) and glow. Bright scenes look bright and dark scenes dark, as they would in Unity.
+- **Emission**: every glow layer comes across (Poiyomi's up to four emission slots with their maps, masks, colors and strengths, lilToon's two, or the one emission of other shaders). Glow isn't darkened by the scene's light, so glowing parts such as eyes or paw pads stay bright in a dark scene.
+- **Outlines** are added as an inverted shell (a Solidify modifier named *Outline*) in the outline's color and size.
+- **Colors match Unity**: Unity's colors are converted to the linear values Blender expects, and the scene uses Blender's *Standard* view transform (Unity shows plain sRGB; Blender's default AgX makes colors duller).
+- The avatar's meshes don't cast shadows on themselves in the opened scene, because a toon shader keeps the shaded side at the shadow color rather than turning it black. Turn it on in Object Properties › Visibility › Shadow if you want it.
+- **Cycles** uses a matte Principled BSDF with the same textures, tint and glow (the toon setup needs EEVEE).
+- **FBX**: plain meshes and a simple material with the texture, which imports anywhere. An FBX can't hold a tint, so the tint is applied to a copy of the texture for the FBX only.
+- Objects switched off inside the avatar stay hidden (and are left out of an FBX). The avatar itself may be switched off in the scene, for example when you keep several versions of it side by side.
 
 ## Ear Shaper
 

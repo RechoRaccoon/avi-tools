@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.2
+
+- **Fixed: Export FBX only had the armature, no meshes**, for an avatar that is switched off in the scene (one of several versions kept side by side). Meshes were left out as "hidden" when the avatar itself was off. Only objects switched off inside the avatar count as hidden now.
+- **Blender materials are live toon shaders now, nothing is baked.** The baking added in 0.5.0 is gone: it froze one lighting into the textures and came out white and black on some avatars. Each toon material (Poiyomi, lilToon, UTS, Toon Standard) gets a node setup that works like the Unity shader and reacts to Blender's lights, so bright and dark scenes both look right:
+  - albedo with the material's tint and color adjustment (hue shift, saturation, brightness, gamma)
+  - the shadow color on the side away from the light, with the material's shadow border, blur, strength and shade map
+  - the light's color and brightness, kept between the material's minimum and maximum brightness
+  - rim light and matcaps (replace, multiply, add, with masks)
+  - outlines as an inverted shell
+- **Emission comes across fully**: all of Poiyomi's emission slots (up to four, each with its map, mask and mask channel, color and strength), lilToon's two, and other shaders' emission. Glow isn't darkened by the scene's light, as in Unity.
+- **Colors match Unity more closely**: the opened scene uses Blender's Standard view transform (Unity shows plain sRGB; Blender's default AgX made colors duller and glow pale).
+- The avatar's meshes don't cast shadows on themselves in the opened scene, so the shaded side keeps its shadow color instead of going black.
+- Bake Shaders for Quest keeps the 0.5.1 fix (its Ambient setting is used whatever the scene's skybox).
+
 ## 0.5.1
 
 - **Fixed: Blender materials came out blown-out white and black.** The bake that renders Poiyomi and other toon materials for Blender was lit by the scene's skybox lighting instead of the even light it asked for, because Unity's ambient light (the ambient probe) doesn't follow changes made by a script. Surfaces facing up turned white and the rest went black. The bake now sets the ambient light itself, and renders each part with a light from six directions, keeping each texel's fully lit color, so the texture shows the material's real colors all over instead of one side in toon shadow.

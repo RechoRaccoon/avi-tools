@@ -36,18 +36,47 @@ namespace AviTools
 
         [Serializable] class BoneJ { public string name; public int parent = -1; public float[] head, tail; }
 
+        [Serializable] class MatcapJ
+        {
+            public string tex, mask;
+            public float[] color;                  // linear rgb, times intensity
+            public float replace = 1f, multiply, add;
+        }
+
+        [Serializable] class EmissionJ
+        {
+            public string tex, mask;               // tex empty: the color glows everywhere the mask allows
+            public int maskChannel;                // 0 R, 1 G, 2 B, 3 A, -1 brightness
+            public float[] color;                  // linear rgb, times strength (can be above 1)
+            public float[] st = { 1, 1, 0, 0 }, maskSt = { 1, 1, 0, 0 };   // texture scale and offset
+        }
+
         [Serializable] class MatJ
         {
-            public string name;
-            // baseTex: the color texture (for toon shaders, the material's real look baked in Unity, tint included);
-            // alphaTex: where transparency comes from when that isn't baseTex (the material's own main texture).
-            public string baseTex, alphaTex, normalTex, emissionTex;
+            public string name, shader;
+            // The material's own textures. baseTex is a tinted copy only for an FBX export (an FBX can't carry a tint).
+            public string baseTex, alphaTex, normalTex, emissionTex, emissionMask;
             public float[] color, emission;        // linear, as Blender's color sockets expect
             public float normalStrength = 1f;
             public bool cutout, transparent, backfaceCulling = true;
-            public bool toon;                      // shade it like a toon shader (Poiyomi, lilToon...) in Blender
-            public float shadow = 0.75f;           // brightness of the shaded side, toon shading
-            public float[] outlineColor;           // linear; null without an outline
+            public float cutoff = 0.5f;
+
+            // Toon shading (Poiyomi, lilToon, UTS, Toon Standard), rebuilt with nodes so it reacts to Blender's lights.
+            public bool toon;
+            public bool colorAdjust;
+            public float hue, saturation = 1f, value = 1f, gamma = 1f;     // hue: 0 = no shift, 0.5 = opposite
+            public float[] shadowColor;            // linear rgb of the shaded side
+            public string shadowTex;               // shade map (multiplies the shadow color)
+            public float shadowStrength = 1f, shadowBorder = 0.5f, shadowBlur = 0.1f;
+            public float lightMin, lightCap = 1f, lightMono;
+            public bool rim;
+            public float[] rimColor;               // linear rgb, times strength
+            public float rimWidth = 0.8f, rimSharpness = 0.25f;
+            public string rimMask;
+            public List<MatcapJ> matcaps = new List<MatcapJ>();
+            public List<EmissionJ> emissions = new List<EmissionJ>();   // every glow layer, added on top unlit
+
+            public float[] outlineColor;           // linear; empty without an outline
             public float outlineWidth;             // metres
         }
 
@@ -75,7 +104,7 @@ namespace AviTools
             try
             {
                 Directory.CreateDirectory(dir);
-                Export(avatar, dir, "Open in Blender");
+                Export(avatar, dir, "Open in Blender", false);
                 string script = Path.Combine(dir, "import_avatar.py");
                 File.WriteAllText(script, k_Script, new UTF8Encoding(false));
                 EditorUtility.DisplayProgressBar("Open in Blender", "Starting Blender", 1f);
@@ -136,7 +165,7 @@ namespace AviTools
             try
             {
                 Directory.CreateDirectory(dir);
-                Export(avatar, dir, title);
+                Export(avatar, dir, title, true);
                 string script = Path.Combine(dir, "import_avatar.py");
                 File.WriteAllText(script, k_Script, new UTF8Encoding(false));
                 if (File.Exists(target)) File.Delete(target);
@@ -446,7 +475,20 @@ namespace AviTools
 
         static float[] F(Vector3 v) => new[] { v.x, v.y, v.z };
 
-        static void Export(GameObject avatar, string dir, string title)
+        /// <summary>
+        /// Whether a renderer is switched off within the avatar: the renderer itself, or any object between it and
+        /// the avatar's root. The root's own state (and its parents') doesn't count, so an avatar that is switched off
+        /// in the scene (one of several versions kept side by side) still exports with its meshes.
+        /// </summary>
+        static bool HiddenInAvatar(Renderer r, Transform root)
+        {
+            if (!r.enabled) return true;
+            for (var t = r.transform; t != null && t != root; t = t.parent)
+                if (!t.gameObject.activeSelf) return true;
+            return false;
+        }
+
+        static void Export(GameObject avatar, string dir, string title, bool forFbx)
         {
             var man = new Manifest { name = avatar.name.Replace('/', ' ') };
 
@@ -599,7 +641,7 @@ namespace AviTools
                 var mj = new MeshJ
                 {
                     name = r.name,
-                    hidden = !r.gameObject.activeInHierarchy || !r.enabled,
+                    hidden = HiddenInAvatar(r, avatar.transform),
                     file = "mesh" + ri + ".bin",
                 };
                 mj.materials = new int[mesh.subMeshCount];
@@ -611,8 +653,7 @@ namespace AviTools
                     {
                         mi = man.materials.Count;
                         matIndex[m] = mi;
-                        EditorUtility.DisplayProgressBar(title, "Matching the look of " + m.name, ri / (float)renderers.Count);
-                        man.materials.Add(MaterialOf(m, users.TryGetValue(m, out var mu) ? mu : null, dir, texFiles));
+                                                man.materials.Add(MaterialOf(m, users.TryGetValue(m, out var mu) ? mu : null, dir, texFiles, forFbx));
                     }
                     mj.materials[s] = mi;
                 }
@@ -814,12 +855,12 @@ namespace AviTools
 
         /// <summary>
         /// The material for Blender. Unity hands out colors in sRGB while Blender's color sockets are linear, so every
-        /// color is converted (a tint passed as-is comes out far lighter in Blender). Toon shaders (Poiyomi, lilToon,
-        /// UTS, Toon Standard) do much more than texture times tint: color adjustments, hue shifts, decals, RGB
-        /// masks, matcaps, rim light. Their real output is rendered in Unity, evenly lit, into the color texture.
+        /// color is converted (a tint passed as-is comes out far lighter in Blender). Nothing is baked: Blender gets
+        /// the material's own textures and its toon shading settings (Poiyomi, lilToon...), and builds a live toon
+        /// shader from them that reacts to Blender's lights like the Unity shader reacts to Unity's.
         /// </summary>
         static MatJ MaterialOf(Material m, List<(Renderer renderer, Mesh mesh, int submesh)> users, string dir,
-            Dictionary<(Texture, bool), string> texFiles)
+            Dictionary<(Texture, bool), string> texFiles, bool forFbx)
         {
             var look = MaterialLook.Read(m);
             var c = look.color.linear;
@@ -827,17 +868,19 @@ namespace AviTools
             var j = new MatJ
             {
                 name = m.name,
+                shader = m.shader != null ? m.shader.name : "",
                 baseTex = TextureFile(look.mainTex, false, dir, texFiles),
                 normalTex = TextureFile(look.normalTex, true, dir, texFiles),
                 emissionTex = look.emission ? TextureFile(look.emissionTex, false, dir, texFiles) : null,
+                emissionMask = look.emission ? TextureFile(look.emissionMask, true, dir, texFiles) : null,
                 color = new[] { c.r, c.g, c.b, 1f },
                 emission = new[] { e.r, e.g, e.b },
                 normalStrength = look.normalScale,
                 cutout = look.cutout,
                 transparent = look.transparent,
+                cutoff = MaterialLook.FloatOf(m, 0.5f, "_Cutoff", "_AlphaCutoff"),
                 backfaceCulling = look.cull != 0,
                 toon = look.family != MaterialLook.Family.Generic,
-                shadow = ShadedSide(m, look),
             };
             if (look.outline)
             {
@@ -853,15 +896,12 @@ namespace AviTools
                 }
                 j.outlineWidth = look.outlineWidth * scale;
             }
+            if (j.toon) ReadToon(m, look, j, dir, texFiles);
+            ReadEmissions(m, look, j, dir, texFiles);
 
-            bool baked = false;
-            if (j.toon && users != null && users.Count > 0)
-            {
-                try { baked = BakeLook(m, look, users, dir, j); }
-                catch (Exception ex) { UnityEngine.Debug.LogWarning($"Avi Tools: couldn't bake the look of \"{m.name}\" for Blender, using its texture and tint.\n{ex.Message}", m); }
-            }
-            // A tint goes into the texture itself: the FBX exporter only keeps a texture wired straight to the color.
-            if (!baked && look.mainTex != null && (Mathf.Abs(look.color.r - 1f) > 0.002f || Mathf.Abs(look.color.g - 1f) > 0.002f || Mathf.Abs(look.color.b - 1f) > 0.002f))
+            // An FBX only carries a texture (importers ignore a tint next to it), so for an FBX the tint is put on a
+            // copy of the texture. The opened Blender scene uses the real texture and tint.
+            if (forFbx && look.mainTex != null && (Mathf.Abs(look.color.r - 1f) > 0.002f || Mathf.Abs(look.color.g - 1f) > 0.002f || Mathf.Abs(look.color.b - 1f) > 0.002f))
             {
                 var tinted = QuestTextures.Render(look.mainTex, Mathf.Max(4, look.mainTex.width), Mathf.Max(4, look.mainTex.height), 0, false);
                 var px = tinted.GetPixels32();
@@ -880,162 +920,198 @@ namespace AviTools
             return j;
         }
 
-        /// <summary>How bright the shaded side of a toon material is (1 = no shading).</summary>
-        static float ShadedSide(Material m, MaterialLook look)
+        static float[] Lin(Color c, float k = 1f)
         {
-            if (look.family == MaterialLook.Family.Generic) return 0.75f;
-            float strength = Mathf.Clamp01(MaterialLook.FloatOf(m, 1f, "_ShadowStrength", "_Shadow_Strength", "_ShadowStrengthMask"));
-            return Mathf.Lerp(1f, 0.72f, strength);
+            var l = c.linear;
+            return new[] { l.r * k, l.g * k, l.b * k };
+        }
+
+        static bool On(Material m, float fallback, params string[] toggles) => MaterialLook.FloatOf(m, fallback, toggles) > 0.5f;
+
+        static string Tex(Material m, string dir, Dictionary<(Texture, bool), string> files, bool data, params string[] names)
+        {
+            string p = MaterialLook.FirstTex(m, names);
+            return p != null ? TextureFile(m.GetTexture(p), data, dir, files) : null;
         }
 
         /// <summary>
-        /// Renders the material with its own shader over every mesh part that uses it, with flat white light and no
-        /// shadows, so the texture holds the colors the shader shows (what Poiyomi, lilToon and the others really
-        /// draw), not just the main texture. Glow is baked to its own texture. Scene lights are switched off for the
-        /// render so the result doesn't depend on the scene's lighting.
+        /// The toon shading settings of Poiyomi, lilToon and the other toon shaders: color adjustment, the shaded
+        /// side's color, where the light turns to shadow and how softly, light limits, rim light and matcaps.
+        /// Each value falls back to that shader family's default when the material doesn't have it.
         /// </summary>
-        static bool BakeLook(Material m, MaterialLook look, List<(Renderer renderer, Mesh mesh, int submesh)> users, string dir, MatJ j)
+        static void ReadToon(Material m, MaterialLook look, MatJ j, string dir, Dictionary<(Texture, bool), string> files)
         {
-            int size = look.mainTex != null ? Mathf.Max(look.mainTex.width, look.mainTex.height) : 1024;
-            size = Mathf.Clamp(Mathf.NextPowerOfTwo(size), 512, 2048);
+            bool lil = look.family == MaterialLook.Family.LilToon;
 
-            var lights = new List<Light>();
-            foreach (var l in UnityEngine.Object.FindObjectsOfType<Light>())
-                if (l.enabled) { l.enabled = false; lights.Add(l); }
-            Texture2D color = null, glow = null;
-            bool[] covered = null;
-            try
+            // Color adjustment
+            if (lil && MaterialLook.Has(m, "_MainTexHSVG"))
             {
-                var seen = new HashSet<(Mesh, int)>();
-                foreach (var (_, mesh, submesh) in users)
+                var hsvg = m.GetVector("_MainTexHSVG");
+                j.hue = hsvg.x; j.saturation = hsvg.y; j.value = hsvg.z; j.gamma = hsvg.w;
+                j.colorAdjust = Mathf.Abs(hsvg.x) > 0.001f || Mathf.Abs(hsvg.y - 1f) > 0.001f || Mathf.Abs(hsvg.z - 1f) > 0.001f || Mathf.Abs(hsvg.w - 1f) > 0.001f;
+            }
+            else if (On(m, 0f, "_MainColorAdjustToggle", "_MainHueShiftToggle", "_ColorAdjustToggle"))
+            {
+                j.hue = MaterialLook.FloatOf(m, 0f, "_MainHueShift");
+                j.saturation = 1f + MaterialLook.FloatOf(m, 0f, "_Saturation", "_MainSaturation");
+                j.value = 1f + MaterialLook.FloatOf(m, 0f, "_MainBrightness", "_Brightness");
+                j.gamma = MaterialLook.FloatOf(m, 1f, "_MainGamma");
+                j.colorAdjust = true;
+            }
+
+            // Shading: the shaded side's color, where it starts and how soft the edge is.
+            bool shading = lil ? On(m, 1f, "_UseShadow") : On(m, 1f, "_ShadingEnabled", "_EnableShading");
+            j.shadowStrength = shading ? Mathf.Clamp01(MaterialLook.FloatOf(m, 1f, "_ShadowStrength", "_Shadow_Strength")) : 0f;
+            var sc = MaterialLook.ColorOf(m, new Color(0.7f, 0.75f, 0.85f), "_ShadowColor", "_LightingShadowColor", "_1st_ShadeColor", "_ShadeColor");
+            j.shadowColor = Lin(sc);
+            j.shadowTex = Tex(m, dir, files, false, "_ShadowColorTex", "_1st_ShadeMap", "_ShadeMap");
+            j.shadowBorder = Mathf.Clamp01(MaterialLook.FloatOf(m, 0.5f, "_ShadowBorder", "_BaseColor_Step", "_ShadeColor_Step"));
+            j.shadowBlur = Mathf.Clamp01(MaterialLook.FloatOf(m, 0.1f, "_ShadowBlur", "_BaseShade_Feather", "_ShadeColor_Feather"));
+            j.lightMin = Mathf.Max(0f, MaterialLook.FloatOf(m, 0f, "_LightingMinLightBrightness", "_LightMinLimit"));
+            j.lightCap = Mathf.Max(0.01f, MaterialLook.FloatOf(m, 1f, "_LightingCap", "_LightMaxLimit"));
+            j.lightMono = Mathf.Clamp01(MaterialLook.FloatOf(m, 0f, "_LightingMonochromatic", "_MonochromeLighting"));
+
+            // Rim light
+            j.rim = lil ? On(m, 0f, "_UseRim") : On(m, 0f, "_EnableRimLighting", "_RimLight", "_UseRim");
+            if (j.rim)
+            {
+                var rc = MaterialLook.ColorOf(m, Color.white, "_RimLightColor", "_RimColor");
+                float strength = lil ? 1f : MaterialLook.FloatOf(m, 1f, "_RimStrength", "_RimBrightness", "_RimIntensity");
+                j.rimColor = Lin(rc, strength * (rc.a > 0f ? rc.a : 1f));
+                if (lil)
                 {
-                    if (mesh == null || !seen.Add((mesh, submesh))) continue;
-                    var pair = BakeFullyLit(m, mesh, submesh, size);
-                    if (pair == null) continue;
-                    if (color == null)
-                    {
-                        color = pair.baseTex; glow = pair.emission; covered = pair.covered;
-                        continue;
-                    }
-                    // Later parts fill in what earlier ones didn't cover.
-                    var dst = color.GetPixels32();
-                    var src = pair.baseTex.GetPixels32();
-                    Color32[] gd = glow != null ? glow.GetPixels32() : null, gs = pair.emission != null ? pair.emission.GetPixels32() : null;
-                    if (gd == null && gs != null) { glow = new Texture2D(size, size, TextureFormat.RGBA32, false, false); gd = new Color32[src.Length]; }
-                    for (int i = 0; i < dst.Length && i < src.Length; i++)
-                    {
-                        if (covered[i] || !pair.covered[i]) continue;
-                        dst[i] = src[i];
-                        covered[i] = true;
-                        if (gd != null) gd[i] = gs != null ? gs[i] : new Color32(0, 0, 0, 255);
-                    }
-                    color.SetPixels32(dst);
-                    color.Apply(false);
-                    if (gd != null) { glow.SetPixels32(gd); glow.Apply(false); }
-                    UnityEngine.Object.DestroyImmediate(pair.baseTex);
-                    if (pair.emission != null) UnityEngine.Object.DestroyImmediate(pair.emission);
+                    float border = Mathf.Clamp01(MaterialLook.FloatOf(m, 0.5f, "_RimBorder"));
+                    j.rimWidth = 1f - border;
+                    j.rimSharpness = 1f - Mathf.Clamp01(MaterialLook.FloatOf(m, 0.65f, "_RimBlur"));
                 }
-            }
-            finally
-            {
-                foreach (var l in lights) if (l != null) l.enabled = true;
-            }
-            if (color == null) return false;
-
-            // The render's alpha is only coverage: transparency comes from the material's own texture. Blended
-            // materials were drawn over black, so their colors are un-premultiplied first.
-            var px = color.GetPixels32();
-            for (int i = 0; i < px.Length; i++)
-            {
-                var p = px[i];
-                if (look.transparent && p.a > 0 && p.a < 255)
+                else
                 {
-                    float k = 255f / p.a;
-                    p.r = (byte)Mathf.Min(255, p.r * k); p.g = (byte)Mathf.Min(255, p.g * k); p.b = (byte)Mathf.Min(255, p.b * k);
+                    j.rimWidth = Mathf.Clamp01(MaterialLook.FloatOf(m, 0.8f, "_RimWidth", "_RimLightWidth"));
+                    j.rimSharpness = Mathf.Clamp01(MaterialLook.FloatOf(m, 0.25f, "_RimSharpness", "_RimLightSharpness"));
                 }
-                p.a = 255;
-                px[i] = p;
+                j.rimMask = Tex(m, dir, files, true, "_RimMask", "_RimTex", "_RimColorTex");
+                if (j.rimColor[0] + j.rimColor[1] + j.rimColor[2] < 0.001f) j.rim = false;
             }
-            color.SetPixels32(px);
-            color.Apply(false);
-            AviCreatorEssentials.ShaderBakeRender.Dilate(color, covered, 16);
 
-            string file = Path.Combine(dir, ProjectIO.Safe(m.name) + "_look_" + NextFileNumber() + ".png");
-            File.WriteAllBytes(file, color.EncodeToPNG());
-            UnityEngine.Object.DestroyImmediate(color);
-            if (j.cutout || j.transparent) j.alphaTex = j.baseTex;
-            j.baseTex = file;
-            j.color = new[] { 1f, 1f, 1f, 1f };   // the tint is in the bake
-
-            if (glow != null)
+            // Matcaps
+            if (lil)
             {
-                AviCreatorEssentials.ShaderBakeRender.Dilate(glow, covered, 16);
-                string gfile = Path.Combine(dir, ProjectIO.Safe(m.name) + "_glow_" + NextFileNumber() + ".png");
-                File.WriteAllBytes(gfile, glow.EncodeToPNG());
-                UnityEngine.Object.DestroyImmediate(glow);
-                j.emissionTex = gfile;
-                j.emission = new[] { 1f, 1f, 1f };
+                if (On(m, 0f, "_UseMatCap")) AddLilMatcap(m, j, dir, files, "_MatCapTex", "_MatCapColor", "_MatCapBlendMode", "_MatCapBlend", "_MatCapBlendMask");
+                if (On(m, 0f, "_UseMatCap2nd")) AddLilMatcap(m, j, dir, files, "_MatCap2ndTex", "_MatCap2ndColor", "_MatCap2ndBlendMode", "_MatCap2ndBlend", "_MatCap2ndBlendMask");
             }
-            return true;
+            else
+            {
+                AddPoiMatcap(m, j, dir, files, "");
+                AddPoiMatcap(m, j, dir, files, "2");
+            }
         }
 
-        static readonly Vector3[] s_LightDirs =
+        static float[] ST(Material m, string prop)
         {
-            Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back,
-        };
+            if (prop == null || !m.HasProperty(prop)) return new float[] { 1, 1, 0, 0 };
+            var sc = m.GetTextureScale(prop);
+            var of = m.GetTextureOffset(prop);
+            return new[] { sc.x, sc.y, of.x, of.y };
+        }
 
         /// <summary>
-        /// One mesh part rendered fully lit. A toon shader splits a surface into a lit side and a shadow side, so a
-        /// single light leaves half the model in shadow in the texture. The part is rendered with a light from each
-        /// of six directions and every texel keeps its brightest render, the one where its side faced the light:
-        /// the colors the shader shows in full light, everywhere. Glow keeps its strongest value.
+        /// Every emission layer of the material: Poiyomi has up to four (Emission 0 to 3), each with its own map,
+        /// mask, color and strength; lilToon has two. Other shaders have the one MaterialLook reads. Each layer glows
+        /// on top of the lit color and isn't darkened by the scene's light, as in Unity.
         /// </summary>
-        static AviCreatorEssentials.ShaderBakeRender.BakedPair BakeFullyLit(Material m, Mesh mesh, int submesh, int size)
+        static void ReadEmissions(Material m, MaterialLook look, MatJ j, string dir, Dictionary<(Texture, bool), string> files)
         {
-            AviCreatorEssentials.ShaderBakeRender.BakedPair best = null;
-            Color32[] bp = null, bg = null;
-            int[] bl = null;
-            foreach (var d in s_LightDirs)
+            void Add(string mapProp, string maskProp, Color color, float strength, int channel, bool baseAsMap)
             {
-                var rig = new AviCreatorEssentials.ShaderBakeRender.BakeRig { lightDir = d, lightIntensity = 1f, ambient = new Color(0.25f, 0.25f, 0.25f) };
-                var pair = AviCreatorEssentials.ShaderBakeRender.Bake(m, mesh, submesh, size, rig, out _);
-                if (pair == null) break;
-                var px = pair.baseTex.GetPixels32();
-                var gx = pair.emission != null ? pair.emission.GetPixels32() : null;
-                if (best == null)
+                float k = Mathf.Max(0f, strength);
+                var lin = color.linear;
+                var e = new EmissionJ { color = new[] { lin.r * k, lin.g * k, lin.b * k }, maskChannel = channel };
+                if (Mathf.Max(e.color[0], Mathf.Max(e.color[1], e.color[2])) < 0.002f) return;
+                string map = mapProp != null ? MaterialLook.FirstTex(m, mapProp) : null;
+                if (map != null) { e.tex = TextureFile(m.GetTexture(map), false, dir, files); e.st = ST(m, map); }
+                else if (baseAsMap && look.mainTex != null)
                 {
-                    best = pair;
-                    bp = px;
-                    bg = gx;
-                    bl = new int[px.Length];
-                    for (int i = 0; i < px.Length; i++) bl[i] = px[i].r * 30 + px[i].g * 59 + px[i].b * 11;
-                    continue;
+                    e.tex = TextureFile(look.mainTex, false, dir, files);
+                    e.st = new[] { look.mainScale.x, look.mainScale.y, look.mainOffset.x, look.mainOffset.y };
                 }
-                if (gx != null && bg == null) bg = new Color32[px.Length];
-                for (int i = 0; i < px.Length && i < bp.Length; i++)
-                {
-                    if (!pair.covered[i]) continue;
-                    int luma = px[i].r * 30 + px[i].g * 59 + px[i].b * 11;
-                    if (!best.covered[i] || luma > bl[i]) { bp[i] = px[i]; bl[i] = luma; best.covered[i] = true; }
-                    if (gx != null)
-                    {
-                        var g = bg[i];
-                        bg[i] = new Color32((byte)Mathf.Max(g.r, gx[i].r), (byte)Mathf.Max(g.g, gx[i].g), (byte)Mathf.Max(g.b, gx[i].b), 255);
-                    }
-                }
-                UnityEngine.Object.DestroyImmediate(pair.baseTex);
-                if (pair.emission != null) UnityEngine.Object.DestroyImmediate(pair.emission);
+                string mask = maskProp != null ? MaterialLook.FirstTex(m, maskProp) : null;
+                if (mask != null) { e.mask = TextureFile(m.GetTexture(mask), true, dir, files); e.maskSt = ST(m, mask); }
+                j.emissions.Add(e);
             }
-            if (best == null) return null;
-            best.baseTex.SetPixels32(bp);
-            best.baseTex.Apply(false);
-            if (bg != null)
+
+            if (look.family == MaterialLook.Family.Poiyomi)
             {
-                if (best.emission == null) best.emission = new Texture2D(best.baseTex.width, best.baseTex.height, TextureFormat.RGBA32, false, false);
-                best.emission.SetPixels32(bg);
-                best.emission.Apply(false);
+                foreach (var n in new[] { "", "1", "2", "3" })
+                {
+                    bool on = n == "" ? look.emission || On(m, 0f, "_EnableEmission") : On(m, 0f, "_EnableEmission" + n);
+                    if (!on) continue;
+                    var c = MaterialLook.ColorOf(m, Color.white, "_EmissionColor" + n);
+                    float strength = MaterialLook.FloatOf(m, 1f, "_EmissionStrength" + n);
+                    int channel = Mathf.RoundToInt(MaterialLook.FloatOf(m, 0f, "_EmissionMask" + n + "Channel", "_EmissionMaskChannel" + n));
+                    Add("_EmissionMap" + n, "_EmissionMask" + n, c, strength, Mathf.Clamp(channel, 0, 3), On(m, 0f, "_EmissionBaseColorAsMap" + n));
+                }
             }
-            return best;
+            else if (look.family == MaterialLook.Family.LilToon)
+            {
+                if (On(m, 0f, "_UseEmission"))
+                {
+                    var c = MaterialLook.ColorOf(m, Color.white, "_EmissionColor");
+                    Add("_EmissionMap", "_EmissionBlendMask", c, MaterialLook.FloatOf(m, 1f, "_EmissionBlend") * c.a, -1, false);
+                }
+                if (On(m, 0f, "_UseEmission2nd"))
+                {
+                    var c = MaterialLook.ColorOf(m, Color.white, "_Emission2ndColor");
+                    Add("_Emission2ndMap", "_Emission2ndBlendMask", c, MaterialLook.FloatOf(m, 1f, "_Emission2ndBlend") * c.a, -1, false);
+                }
+            }
+            else if (look.emission)
+            {
+                var e = new EmissionJ { color = new[] { look.emissionColor.linear.r, look.emissionColor.linear.g, look.emissionColor.linear.b }, maskChannel = -1 };
+                if (look.emissionTex != null)
+                {
+                    e.tex = TextureFile(look.emissionTex, false, dir, files);
+                    e.st = new[] { look.emissionScale.x, look.emissionScale.y, look.emissionOffset.x, look.emissionOffset.y };
+                }
+                if (look.emissionMask != null)
+                {
+                    e.mask = TextureFile(look.emissionMask, true, dir, files);
+                    e.maskSt = new[] { look.emissionMaskScale.x, look.emissionMaskScale.y, look.emissionMaskOffset.x, look.emissionMaskOffset.y };
+                }
+                j.emissions.Add(e);
+            }
+        }
+
+        static void AddPoiMatcap(Material m, MatJ j, string dir, Dictionary<(Texture, bool), string> files, string n)
+        {
+            if (!On(m, 0f, "_Matcap" + n + "Enable", "_MatcapEnable" + n)) return;
+            string tex = Tex(m, dir, files, false, "_Matcap" + n);
+            if (tex == null) return;
+            var col = MaterialLook.ColorOf(m, Color.white, "_Matcap" + n + "Color");
+            float intensity = MaterialLook.FloatOf(m, 1f, "_Matcap" + n + "Intensity");
+            j.matcaps.Add(new MatcapJ
+            {
+                tex = tex,
+                mask = Tex(m, dir, files, true, "_Matcap" + n + "Mask"),
+                color = Lin(col, intensity * (col.a > 0f ? col.a : 1f)),
+                replace = Mathf.Clamp01(MaterialLook.FloatOf(m, 1f, "_Matcap" + n + "Replace")),
+                multiply = Mathf.Clamp01(MaterialLook.FloatOf(m, 0f, "_Matcap" + n + "Multiply")),
+                add = Mathf.Max(0f, MaterialLook.FloatOf(m, 0f, "_Matcap" + n + "Add")),
+            });
+        }
+
+        static void AddLilMatcap(Material m, MatJ j, string dir, Dictionary<(Texture, bool), string> files,
+            string texProp, string colorProp, string modeProp, string blendProp, string maskProp)
+        {
+            string tex = Tex(m, dir, files, false, texProp);
+            if (tex == null) return;
+            var col = MaterialLook.ColorOf(m, Color.white, colorProp);
+            float blend = Mathf.Clamp01(MaterialLook.FloatOf(m, 1f, blendProp)) * (col.a > 0f ? col.a : 1f);
+            int mode = Mathf.RoundToInt(MaterialLook.FloatOf(m, 0f, modeProp));   // 0 normal, 1 add, 2 screen, 3 multiply
+            var mc = new MatcapJ { tex = tex, mask = Tex(m, dir, files, true, maskProp), color = Lin(col), replace = 0f };
+            if (mode == 1 || mode == 2) mc.add = blend;
+            else if (mode == 3) mc.multiply = blend;
+            else mc.replace = blend;
+            j.matcaps.Add(mc);
         }
 
         static int s_FileCounter;
@@ -1093,6 +1169,14 @@ else:
     if win is not None:
         win.scene = scene
 vl = scene.view_layers[0]
+if not EXPORT:
+    # Unity shows plain sRGB colors (no film look): Blender's default AgX view makes colors duller and turns
+    # bright glow pale, so the scene uses the Standard view to look like Unity.
+    try:
+        scene.view_settings.view_transform = 'Standard'
+        scene.view_settings.look = 'None'
+    except Exception as e:
+        print('Avi Tools: view transform', e)
 root = bpy.data.collections.new(man['name'])
 scene.collection.children.link(root)
 
@@ -1164,137 +1248,361 @@ def tex_node(nt, img, loc):
     n = nt.nodes.new('ShaderNodeTexImage'); n.image = img; n.location = loc
     return n
 
-def mix_rgb(nt, blend, loc):
-    # The Mix node (Blender 3.4 and later) in color mode, or the older MixRGB node. Returns (A, B, Result).
+def mapped(nt, tex, st):
+    # Unity's texture scale and offset on a texture node.
+    if not st or (abs(st[0] - 1) < 1e-4 and abs(st[1] - 1) < 1e-4 and abs(st[2]) < 1e-4 and abs(st[3]) < 1e-4):
+        return
+    uv = nt.nodes.new('ShaderNodeUVMap'); uv.location = (tex.location[0] - 400, tex.location[1])
+    mp = nt.nodes.new('ShaderNodeMapping'); mp.location = (tex.location[0] - 200, tex.location[1])
+    mp.inputs['Scale'].default_value = (st[0], st[1], 1.0)
+    mp.inputs['Location'].default_value = (st[2], st[3], 0.0)
+    nt.links.new(uv.outputs['UV'], mp.inputs['Vector'])
+    nt.links.new(mp.outputs['Vector'], tex.inputs['Vector'])
+
+def channel(nt, tex, c, loc):
+    # One channel of a texture (0 R, 1 G, 2 B, 3 A), or its brightness (-1).
+    if c == 3:
+        return tex.outputs['Alpha']
+    if c < 0:
+        return bw(nt, tex.outputs['Color'], loc)
     try:
-        n = nt.nodes.new('ShaderNodeMix')
+        sep = nt.nodes.new('ShaderNodeSeparateColor')
+    except Exception:
+        sep = nt.nodes.new('ShaderNodeSeparateRGB')
+    sep.location = loc
+    nt.links.new(tex.outputs['Color'], sep.inputs[0])
+    return sep.outputs[c]
+
+def node(nt, kind, loc, **props):
+    n = nt.nodes.new(kind)
+    n.location = loc
+    for k, v in props.items():
+        try: setattr(n, k, v)
+        except Exception as e: print('Avi Tools:', kind, k, e)
+    return n
+
+def math(nt, op, a, b, loc, clamp=False):
+    n = node(nt, 'ShaderNodeMath', loc, operation=op, use_clamp=clamp)
+    put(nt, n.inputs[0], a)
+    put(nt, n.inputs[1], b)
+    return n.outputs[0]
+
+def put(nt, sock, value):
+    # A link from a socket, or a plain value (colors clamped if the socket won't take values above 1).
+    if isinstance(value, bpy.types.NodeSocket):
+        nt.links.new(value, sock)
+    elif isinstance(value, (list, tuple)):
+        v = list(value) + [1.0] * (len(sock.default_value) - len(value)) if hasattr(sock.default_value, '__len__') else value
+        try: sock.default_value = v
+        except Exception: sock.default_value = [min(1.0, c) for c in v]
+    else:
+        sock.default_value = value
+
+def mix_rgb(nt, blend, a, b, loc, fac=1.0):
+    # The Mix node (Blender 3.4 and later) in color mode, or the older MixRGB node.
+    try:
+        n = node(nt, 'ShaderNodeMix', loc)
         n.data_type = 'RGBA'
         n.blend_type = blend
         n.clamp_result = False
-        n.location = loc
         ins = {s.identifier: s for s in n.inputs}
-        outs = {s.identifier: s for s in n.outputs}
-        ins['Factor_Float'].default_value = 1.0
-        return ins['A_Color'], ins['B_Color'], outs['Result_Color']
+        f, ia, ib, res = ins['Factor_Float'], ins['A_Color'], ins['B_Color'], {s.identifier: s for s in n.outputs}['Result_Color']
     except Exception:
-        n = nt.nodes.new('ShaderNodeMixRGB')
-        n.blend_type = blend
-        n.inputs[0].default_value = 1.0
-        n.location = loc
-        return n.inputs[1], n.inputs[2], n.outputs[0]
-
-def put(nt, sock, value):
-    # A link from a socket, or a color value (clamped if the socket won't take values above 1).
-    if isinstance(value, (list, tuple)):
-        try: sock.default_value = value
-        except Exception: sock.default_value = [min(1.0, c) for c in value]
-    else:
-        nt.links.new(value, sock)
-
-def multiply(nt, a, b_value, loc):
-    ia, ib, res = mix_rgb(nt, 'MULTIPLY', loc)
+        n = node(nt, 'ShaderNodeMixRGB', loc, blend_type=blend)
+        f, ia, ib, res = n.inputs[0], n.inputs[1], n.inputs[2], n.outputs[0]
+    put(nt, f, fac)
     put(nt, ia, a)
-    put(nt, ib, b_value)
+    put(nt, ib, b)
     return res
+
+def multiply(nt, a, b, loc):
+    return mix_rgb(nt, 'MULTIPLY', a, b, loc)
+
+def bw(nt, col, loc):
+    n = node(nt, 'ShaderNodeRGBToBW', loc)
+    put(nt, n.inputs[0], col)
+    return n.outputs[0]
+
+def diffuse_light(nt, normal, loc):
+    # How much light reaches a surface facing `normal`, as a color: a white Diffuse BSDF turned into a color.
+    d = node(nt, 'ShaderNodeBsdfDiffuse', loc)
+    d.inputs['Color'].default_value = (1, 1, 1, 1)
+    if normal is not None:
+        nt.links.new(normal, d.inputs['Normal'])
+    s2r = node(nt, 'ShaderNodeShaderToRGB', (loc[0] + 200, loc[1]))
+    nt.links.new(d.outputs['BSDF'], s2r.inputs['Shader'])
+    return s2r.outputs['Color']
+
+def toon_group():
+    # The Poiyomi-style lighting as one node group: in Blender's light, how bright the light is (independent of
+    # which way the surface faces), its color, and how much of it this point faces (0 shadow side, 1 lit side).
+    g = bpy.data.node_groups.get('Avi Toon Lighting')
+    if g is not None:
+        return g
+    g = bpy.data.node_groups.new('Avi Toon Lighting', 'ShaderNodeTree')
+    def sock(io, name, kind):
+        try:
+            return g.interface.new_socket(name=name, in_out=io, socket_type=kind)
+        except AttributeError:
+            return (g.inputs if io == 'INPUT' else g.outputs).new(kind, name)
+    sock('INPUT', 'Normal', 'NodeSocketVector')
+    sock('OUTPUT', 'Light', 'NodeSocketColor')
+    sock('OUTPUT', 'Brightness', 'NodeSocketFloat')
+    sock('OUTPUT', 'Facing', 'NodeSocketFloat')
+    nt = g.node_tree if hasattr(g, 'node_tree') else g
+    gi = node(nt, 'NodeGroupInput', (-1200, 0))
+    go = node(nt, 'NodeGroupOutput', (900, 0))
+    # Light on the surface itself, and on surfaces facing each of the six axis directions. For one light of
+    # strength I from direction L, the six facing values are I * max(0, L.axis), so the root of their squares is I
+    # whichever way the light shines: the light's full strength, as a toon shader uses it, independent of which way
+    # this surface faces.
+    here = diffuse_light(nt, gi.outputs['Normal'], (-1000, 600))
+    lh = bw(nt, here, (-600, 600))
+    squares = None
+    axes = []
+    for k, d in enumerate(((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))):
+        v = node(nt, 'ShaderNodeCombineXYZ', (-1400, 300 - 250 * k))
+        for c in range(3): v.inputs[c].default_value = d[c]
+        lc = diffuse_light(nt, v.outputs[0], (-1200, 300 - 250 * k))
+        axes.append(lc)
+        l = bw(nt, lc, (-800, 300 - 250 * k))
+        sq = math(nt, 'MULTIPLY', l, l, (-600, 300 - 250 * k))
+        squares = sq if squares is None else math(nt, 'ADD', squares, sq, (-400, 300 - 250 * k))
+    full = math(nt, 'MAXIMUM', math(nt, 'SQRT', squares, 0.0, (-200, 0)), lh, (0, 100))
+    # Facing: the share of the full light this surface gets.
+    facing = math(nt, 'DIVIDE', lh, math(nt, 'MAXIMUM', full, 1e-4, (0, 300)), (200, 300), clamp=True)
+    # Light color, normalized to brightness 1.
+    total = axes[0]
+    for k, lc in enumerate(axes[1:]):
+        total = mix_rgb(nt, 'ADD', total, lc, (-200, -400 - 150 * k))
+    tl = bw(nt, total, (0, -600))
+    inv = math(nt, 'DIVIDE', 1.0, math(nt, 'MAXIMUM', tl, 1e-4, (200, -700)), (400, -700))
+    hue = node(nt, 'ShaderNodeVectorMath', (600, -500), operation='SCALE')
+    nt.links.new(total, hue.inputs[0])
+    nt.links.new(inv, hue.inputs['Scale'])
+    nt.links.new(hue.outputs['Vector'], go.inputs['Light'])
+    nt.links.new(full, go.inputs['Brightness'])
+    nt.links.new(facing, go.inputs['Facing'])
+    return g
 
 # Colors in the manifest are linear (converted in Unity), as Blender's color sockets expect.
 mats = []
 for m in man['materials']:
     mat = bpy.data.materials.new(m['name'])
-    mat.use_nodes = True
+    try: mat.use_nodes = True
+    except Exception: pass
     nt = mat.node_tree
     out = next(n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL')
     bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
+    out.location = (1800, 0); bsdf.location = (1500, -300)
     col = m['color']
     tinted = any(abs(c - 1.0) > 0.001 for c in col[:3])
     base = image(m['baseTex'], False)
-    color_out = None
     tex = None
+    color_out = None
     if base:
-        tex = tex_node(nt, base, (-900, 300))
+        tex = tex_node(nt, base, (-1400, 300))
         color_out = tex.outputs['Color']
-        # The FBX exporter only takes a texture wired straight into Base Color, so a tint goes in between only
-        # when the scene stays in Blender.
-        if tinted and not EXPORT:
-            color_out = multiply(nt, color_out, col, (-600, 300))
-        nt.links.new(color_out, socket(bsdf, 'Base Color'))
+    # The FBX exporter only takes a texture wired straight into Base Color (Unity already put the tint on the
+    # texture for an FBX), so the color adjustments only go in between when the scene stays in Blender.
+    albedo = color_out
+    if not EXPORT:
+        if tinted:
+            albedo = multiply(nt, albedo if albedo is not None else list(col), col, (-1100, 300)) if albedo is not None else list(col)
+        if m['toon'] and m['colorAdjust'] and albedo is not None:
+            hsv = node(nt, 'ShaderNodeHueSaturation', (-900, 300))
+            hsv.inputs['Hue'].default_value = (0.5 + m['hue']) % 1.0
+            hsv.inputs['Saturation'].default_value = max(0.0, m['saturation'])
+            hsv.inputs['Value'].default_value = max(0.0, m['value'])
+            put(nt, hsv.inputs['Color'], albedo)
+            albedo = hsv.outputs['Color']
+            if abs(m['gamma'] - 1.0) > 0.001:
+                gm = node(nt, 'ShaderNodeGamma', (-700, 300))
+                put(nt, gm.inputs['Color'], albedo)
+                gm.inputs['Gamma'].default_value = 1.0 / max(0.01, m['gamma'])
+                albedo = gm.outputs['Color']
+    if albedo is not None and isinstance(albedo, bpy.types.NodeSocket):
+        nt.links.new(albedo, socket(bsdf, 'Base Color'))
     else:
-        setin(bsdf, col, 'Base Color')
-    # Toon shaders aren't shiny: a matte surface is closer to them than the default plastic look.
+        setin(bsdf, list(albedo if albedo is not None else col), 'Base Color')
     if m['toon']:
+        # Toon shaders aren't shiny: in Cycles (and the FBX) a matte surface is closest to them.
         setin(bsdf, 1.0, 'Roughness')
         setin(bsdf, 0.0, 'Specular IOR Level', 'Specular')
+
     alpha_out = None
     if m['cutout'] or m['transparent']:
         aimg = image(m.get('alphaTex') or m['baseTex'], False)
         if aimg:
-            anode = tex if (tex is not None and aimg == base) else tex_node(nt, aimg, (-900, 0))
+            anode = tex if (tex is not None and aimg == base) else tex_node(nt, aimg, (-1400, 0))
             alpha_out = anode.outputs['Alpha']
             nt.links.new(alpha_out, socket(bsdf, 'Alpha'))
-            for attr, val in (('blend_method', 'CLIP' if m['cutout'] else 'BLEND'), ('surface_render_method', 'DITHERED')):
+            for attr, val in (('blend_method', 'CLIP' if m['cutout'] else 'BLEND'), ('surface_render_method', 'DITHERED'),
+                              ('alpha_threshold', m.get('cutoff', 0.5))):
                 try: setattr(mat, attr, val)
                 except Exception: pass
-    nm = None
+
+    normal = None
     nrm = image(m['normalTex'], True)
     if nrm:
-        ntex = tex_node(nt, nrm, (-900, -300))
-        nm = nt.nodes.new('ShaderNodeNormalMap'); nm.location = (-600, -300)
+        ntex = tex_node(nt, nrm, (-1400, -300))
+        nm = node(nt, 'ShaderNodeNormalMap', (-1100, -300))
         nm.inputs['Strength'].default_value = m['normalStrength']
         nt.links.new(ntex.outputs['Color'], nm.inputs['Color'])
         nt.links.new(nm.outputs['Normal'], socket(bsdf, 'Normal'))
+        normal = nm.outputs['Normal']
+
     em = m['emission']
-    glow = None   # emission color socket (or value) for the toon setup
-    if max(em) > 0.004:
-        ecol = socket(bsdf, 'Emission Color', 'Emission')
-        estr = socket(bsdf, 'Emission Strength')
-        peak = max(em)
-        if estr is not None:
-            estr.default_value = max(1.0, peak)
-        tint = [c / max(1.0, peak) for c in em] + [1.0]
-        etex = image(m['emissionTex'], False)
-        if etex:
-            enode = tex_node(nt, etex, (-900, -600))
-            eout = multiply(nt, enode.outputs['Color'], tint, (-600, -600))
-            nt.links.new(eout, ecol)
-            glow = multiply(nt, enode.outputs['Color'], list(em) + [1.0], (-600, -800))
-        else:
-            ecol.default_value = tint
-            glow = list(em) + [1.0]
+    glow = None
+    if EXPORT:
+        # The FBX takes one emission texture and color: the first glow layer.
+        if max(em) > 0.004:
+            ecol = socket(bsdf, 'Emission Color', 'Emission')
+            estr = socket(bsdf, 'Emission Strength')
+            peak = max(em)
+            if estr is not None:
+                estr.default_value = max(1.0, peak)
+            etex = image(m['emissionTex'], False)
+            if etex:
+                nt.links.new(tex_node(nt, etex, (-1400, -650)).outputs['Color'], ecol)
+            else:
+                put(nt, ecol, [c / max(1.0, peak) for c in em])
+    else:
+        # Every glow layer (Poiyomi has up to four): its map (or plain color) times its color and strength, inside
+        # its mask, all added together. The sum glows on top of the lit color.
+        for k, e in enumerate(m.get('emissions') or []):
+            y = -650 - 400 * k
+            layer = list(e['color'])
+            eimg = image(e.get('tex'), False)
+            if eimg:
+                t = tex_node(nt, eimg, (-1400, y))
+                mapped(nt, t, e.get('st'))
+                layer = multiply(nt, t.outputs['Color'], list(e['color']), (-1100, y))
+            mimg = image(e.get('mask'), True)
+            if mimg:
+                t = tex_node(nt, mimg, (-1400, y - 200))
+                mapped(nt, t, e.get('maskSt'))
+                amount = channel(nt, t, int(e.get('maskChannel', 0)), (-1200, y - 200))
+                # Outside the mask the layer fades to black (no glow).
+                layer = mix_rgb(nt, 'MIX', [0.0, 0.0, 0.0], layer, (-900, y), fac=amount)
+            glow = layer if glow is None else mix_rgb(nt, 'ADD', glow, layer, (-700, y))
+        if glow is not None:
+            # Cycles: the glow goes into the Principled BSDF's emission.
+            ecol = socket(bsdf, 'Emission Color', 'Emission')
+            estr = socket(bsdf, 'Emission Strength')
+            if estr is not None:
+                estr.default_value = 1.0
+            if ecol is not None:
+                put(nt, ecol, glow)
 
     if m['toon'] and not EXPORT:
-        # Material Preview / EEVEE: toon shading like Poiyomi and lilToon draw it. Light makes a soft two-tone
-        # step over the texture instead of a realistic falloff, and the result is unlit (no shine). Cycles keeps
-        # the matte Principled BSDF above.
-        diff = nt.nodes.new('ShaderNodeBsdfDiffuse'); diff.location = (-600, 700)
-        if nm is not None:
-            nt.links.new(nm.outputs['Normal'], diff.inputs['Normal'])
-        s2r = nt.nodes.new('ShaderNodeShaderToRGB'); s2r.location = (-400, 700)
-        nt.links.new(diff.outputs['BSDF'], s2r.inputs['Shader'])
-        ramp = nt.nodes.new('ShaderNodeValToRGB'); ramp.location = (-200, 700)
-        ramp.color_ramp.interpolation = 'EASE'
-        sh = float(m['shadow'])
-        ramp.color_ramp.elements[0].position = 0.10
-        ramp.color_ramp.elements[0].color = (sh, sh, sh, 1.0)
-        ramp.color_ramp.elements[1].position = 0.20
-        ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
-        nt.links.new(s2r.outputs['Color'], ramp.inputs['Fac'])
-        lit = multiply(nt, color_out if color_out is not None else list(col), ramp.outputs['Color'], (100, 600))
+        # Material Preview / EEVEE: a toon shader like Poiyomi's, lit by the scene. Like Poiyomi, the color is
+        # albedo x (shadow color on the side turned away from the light, white on the lit side) x the light's color
+        # and brightness (between the material's minimum and maximum brightness), plus rim light, matcaps and glow.
+        # Cycles keeps the matte Principled BSDF.
+        lg = node(nt, 'ShaderNodeGroup', (-600, 900))
+        lg.node_tree = toon_group()
+        if normal is not None:
+            nt.links.new(normal, lg.inputs['Normal'])
+        else:
+            gnode = node(nt, 'ShaderNodeNewGeometry', (-800, 900))
+            nt.links.new(gnode.outputs['Normal'], lg.inputs['Normal'])
+        # Lit side or shadow side, with the material's border and blur (Poiyomi's border 0.5 is the terminator).
+        border, blur = float(m['shadowBorder']), max(0.01, float(m['shadowBlur']))
+        edge = node(nt, 'ShaderNodeMapRange', (-300, 1000), interpolation_type='SMOOTHSTEP', clamp=True)
+        nt.links.new(lg.outputs['Facing'], edge.inputs['Value'])
+        centre = max(0.02, min(0.98, border * 0.3))
+        edge.inputs['From Min'].default_value = max(0.0, centre - blur * 0.5)
+        edge.inputs['From Max'].default_value = min(1.0, centre + blur * 0.5 + 0.001)
+        lit_side = edge.outputs['Result']
+        shade_col = list(m['shadowColor']) if m.get('shadowColor') else [0.6, 0.6, 0.7]
+        shade = shade_col
+        stex = image(m.get('shadowTex'), False)
+        if stex:
+            shade = multiply(nt, tex_node(nt, stex, (-600, 1200)).outputs['Color'], shade_col, (-300, 1200))
+        # Shadow strength fades the shaded side towards white.
+        shade = mix_rgb(nt, 'MIX', [1.0, 1.0, 1.0], shade, (-100, 1150), fac=float(m['shadowStrength']))
+        ramp = mix_rgb(nt, 'MIX', shade, [1.0, 1.0, 1.0], (100, 1050), fac=lit_side)
+        # Light: its color (or white, for monochromatic lighting) times its brightness, kept between min and max.
+        bright = math(nt, 'MINIMUM', math(nt, 'MAXIMUM', lg.outputs['Brightness'], float(m['lightMin']), (-300, 800)),
+                      float(m['lightCap']), (-100, 800))
+        lcol = mix_rgb(nt, 'MIX', lg.outputs['Light'], [1.0, 1.0, 1.0], (-100, 650), fac=float(m['lightMono']))
+        light = node(nt, 'ShaderNodeVectorMath', (100, 750), operation='SCALE')
+        nt.links.new(lcol, light.inputs[0])
+        nt.links.new(bright, light.inputs['Scale'])
+        lighting = multiply(nt, ramp, light.outputs['Vector'], (300, 950))
+        surf = albedo if albedo is not None else list(col)
+        # Matcaps sit on the albedo before lighting (replace / multiply) or are added on top (add).
+        added = []
+        if m['matcaps']:
+            vt = node(nt, 'ShaderNodeVectorTransform', (-800, 1500), vector_type='NORMAL', convert_from='WORLD', convert_to='CAMERA')
+            if normal is not None:
+                nt.links.new(normal, vt.inputs[0])
+            else:
+                nt.links.new(node(nt, 'ShaderNodeNewGeometry', (-1000, 1500)).outputs['Normal'], vt.inputs[0])
+            uvm = node(nt, 'ShaderNodeMapping', (-600, 1500))
+            uvm.inputs['Location'].default_value = (0.5, 0.5, 0.0)
+            uvm.inputs['Scale'].default_value = (0.5, 0.5, 0.0)
+            nt.links.new(vt.outputs[0], uvm.inputs['Vector'])
+            for k, mc in enumerate(m['matcaps']):
+                mimg = image(mc['tex'], False)
+                if not mimg:
+                    continue
+                mt = tex_node(nt, mimg, (-400, 1500 + 300 * k))
+                mt.extension = 'EXTEND'
+                nt.links.new(uvm.outputs['Vector'], mt.inputs['Vector'])
+                mcol = multiply(nt, mt.outputs['Color'], list(mc['color']), (-150, 1500 + 300 * k))
+                amount = 1.0
+                mk = image(mc.get('mask'), True)
+                if mk:
+                    amount = tex_node(nt, mk, (-400, 1650 + 300 * k)).outputs['Color']
+                    amount = bw(nt, amount, (-150, 1650 + 300 * k))
+                def scaled(v, loc):
+                    return math(nt, 'MULTIPLY', amount, v, loc) if isinstance(amount, bpy.types.NodeSocket) else amount * v
+                if mc['replace'] > 0.001:
+                    surf = mix_rgb(nt, 'MIX', surf, mcol, (100, 1500 + 300 * k), fac=scaled(mc['replace'], (0, 1600 + 300 * k)))
+                if mc['multiply'] > 0.001:
+                    surf = mix_rgb(nt, 'MULTIPLY', surf, mcol, (250, 1500 + 300 * k), fac=scaled(mc['multiply'], (150, 1600 + 300 * k)))
+                if mc['add'] > 0.001:
+                    added.append((mcol, scaled(mc['add'], (300, 1600 + 300 * k))))
+        lit = multiply(nt, surf, lighting, (500, 900))
+        for mcol, amt in added:
+            lit = mix_rgb(nt, 'ADD', lit, multiply(nt, mcol, light.outputs['Vector'], (550, 1300)), (700, 1300), fac=amt)
+        # Rim light: a glow along the silhouette, its width and sharpness like Poiyomi's, tinted by the light.
+        if m['rim'] and m.get('rimColor'):
+            lw = node(nt, 'ShaderNodeLayerWeight', (300, 500))
+            lw.inputs['Blend'].default_value = 0.5
+            if normal is not None:
+                nt.links.new(normal, lw.inputs['Normal'])
+            rr = node(nt, 'ShaderNodeMapRange', (500, 500), interpolation_type='SMOOTHSTEP', clamp=True)
+            nt.links.new(lw.outputs['Facing'], rr.inputs['Value'])
+            width, sharp = float(m['rimWidth']), float(m['rimSharpness'])
+            start = 1.0 - max(0.01, width)
+            rr.inputs['From Min'].default_value = start
+            rr.inputs['From Max'].default_value = min(1.0, start + max(0.01, (1.0 - sharp) * width))
+            rim_amt = rr.outputs['Result']
+            rmk = image(m.get('rimMask'), True)
+            if rmk:
+                rim_amt = math(nt, 'MULTIPLY', rim_amt, bw(nt, tex_node(nt, rmk, (300, 300)).outputs['Color'], (500, 300)), (700, 400))
+            rim_col = multiply(nt, list(m['rimColor']), light.outputs['Vector'], (700, 600))
+            lit = mix_rgb(nt, 'ADD', lit, rim_col, (900, 700), fac=rim_amt)
         if glow is not None:
-            ia, ib, res = mix_rgb(nt, 'ADD', (300, 600))
-            put(nt, ia, lit)
-            put(nt, ib, glow)
-            lit = res
-        emit = nt.nodes.new('ShaderNodeEmission'); emit.location = (500, 600)
+            lit = mix_rgb(nt, 'ADD', lit, glow, (1100, 800))
+        emit = node(nt, 'ShaderNodeEmission', (1300, 800))
         nt.links.new(lit, emit.inputs['Color'])
         final = emit.outputs['Emission']
         if alpha_out is not None:
-            clear = nt.nodes.new('ShaderNodeBsdfTransparent'); clear.location = (500, 800)
-            mix = nt.nodes.new('ShaderNodeMixShader'); mix.location = (700, 700)
-            nt.links.new(alpha_out, mix.inputs[0])
-            nt.links.new(clear.outputs['BSDF'], mix.inputs[1])
-            nt.links.new(final, mix.inputs[2])
-            final = mix.outputs['Shader']
-        toon_out = nt.nodes.new('ShaderNodeOutputMaterial'); toon_out.location = (900, 600)
+            clear = node(nt, 'ShaderNodeBsdfTransparent', (1300, 1000))
+            mixs = node(nt, 'ShaderNodeMixShader', (1500, 900))
+            if m['cutout']:
+                cut = math(nt, 'GREATER_THAN', alpha_out, float(m.get('cutoff', 0.5)), (1300, 1150))
+                nt.links.new(cut, mixs.inputs[0])
+            else:
+                nt.links.new(alpha_out, mixs.inputs[0])
+            nt.links.new(clear.outputs['BSDF'], mixs.inputs[1])
+            nt.links.new(final, mixs.inputs[2])
+            final = mixs.outputs['Shader']
+        toon_out = node(nt, 'ShaderNodeOutputMaterial', (1800, 800))
         nt.links.new(final, toon_out.inputs['Surface'])
         try:
             toon_out.target = 'EEVEE'
@@ -1470,6 +1778,10 @@ for mj in man['meshes']:
         vl.update()
         obj.matrix_world = world
     if not EXPORT:
+        # Toon shaders keep the shaded side at the shadow color times the light; Blender's cast shadows of the avatar
+        # on itself (hair on the face, an arm on the body) would turn those parts almost black instead.
+        try: obj.visible_shadow = False
+        except Exception: pass
         try:
             add_outline(obj, me, mj, tmat, idx)
         except Exception as e:
