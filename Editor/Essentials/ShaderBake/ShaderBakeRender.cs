@@ -357,9 +357,9 @@ namespace AviCreatorEssentials
                 // Shaders read ambient light from the ambient probe, which Unity only rebuilds from the ambient
                 // settings when lighting is baked. Left alone, the bake was lit by the scene's skybox probe (bright
                 // from above, dark from below) instead of the rig's flat ambient.
-                var flat = new SphericalHarmonicsL2();
-                flat.AddAmbientLight(APUtil.LinearProject ? rig.ambient.linear : rig.ambient);
-                RenderSettings.ambientProbe = flat;
+                var flatProbe = new SphericalHarmonicsL2();
+                flatProbe.AddAmbientLight(APUtil.LinearProject ? rig.ambient.linear : rig.ambient);
+                RenderSettings.ambientProbe = flatProbe;
                 RenderSettings.fog = false;
                 cam.Render();
                 var prev = RenderTexture.active;
