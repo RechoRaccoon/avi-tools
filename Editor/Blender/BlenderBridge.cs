@@ -59,6 +59,9 @@ namespace AviTools
             public float[] color, emission;        // linear, as Blender's color sockets expect
             public float normalStrength = 1f;
             public bool cutout, transparent, backfaceCulling = true;
+            // Unity culls the front faces (Poiyomi Cull: Front, used for eyes built as an inward bowl). Blender can
+            // only hide back faces, so these triangles are turned around in Blender (keeping their normals).
+            public bool cullFront;
             public float cutoff = 0.5f;
 
             // Toon shading (Poiyomi, lilToon, UTS, Toon Standard), rebuilt with nodes so it reacts to Blender's lights.
@@ -880,6 +883,7 @@ namespace AviTools
                 transparent = look.transparent,
                 cutoff = MaterialLook.FloatOf(m, 0.5f, "_Cutoff", "_AlphaCutoff"),
                 backfaceCulling = look.cull != 0,
+                cullFront = look.cull == (int)UnityEngine.Rendering.CullMode.Front,
                 toon = look.family != MaterialLook.Family.Generic,
             };
             if (look.outline)
@@ -1702,6 +1706,14 @@ for mj in man['meshes']:
     uv = take(f32, n * 2).reshape(n, 2) if mj['hasUV'] else None
     idx = take(i32, t * 3)
     tmat = take(i32, t)
+    # Parts whose material culls front faces in Unity: turn their triangles around, so Blender's back-face culling
+    # hides the side Unity hides. Their normals stay as they are, so they shade the same.
+    front = [s for s, mi in enumerate(mj['materials']) if mi >= 0 and man['materials'][mi].get('cullFront')]
+    if front:
+        idx = idx.copy().reshape(-1, 3)
+        sel = np.isin(tmat, front)
+        idx[sel] = idx[sel][:, [0, 2, 1]]
+        idx = idx.ravel()
     if mj['skinned']:
         bones = take(i32, n * 4).reshape(n, 4)
         weights = take(f32, n * 4).reshape(n, 4)
