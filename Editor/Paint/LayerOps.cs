@@ -42,6 +42,7 @@ namespace AviTools
         public static void Duplicate(PaintDoc doc)
         {
             var src = doc.Active;
+            if (!src.Editable || src.mask != null) { PaintDoc.LockedLayerNotice(src); return; }
             var layer = doc.NewLayer(src.name + " copy");
             PaintEngine.Copy(src.rt, layer.rt);
             layer.opacity = src.opacity;
@@ -74,6 +75,9 @@ namespace AviTools
             if (index <= 0) return;
             var top = doc.Layers[index];
             var below = doc.Layers[index - 1];
+            // Avatar Painter layers (fills, images, adjustments, masked layers) keep their own settings there.
+            if (!top.Editable || top.mask != null) { PaintDoc.LockedLayerNotice(top); return; }
+            if (!below.Editable || below.mask != null) { PaintDoc.LockedLayerNotice(below); return; }
             var before = PaintEngine.CopyRegion(below.rt, new RectInt(0, 0, doc.Width, doc.Height));
             if (top.visible)
             {

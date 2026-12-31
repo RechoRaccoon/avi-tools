@@ -17,7 +17,13 @@ namespace AviTools
         const string k_OutputRoot = "Assets/Avi Tools";
         const string k_StashRoot = "Library/AviTools/Stash";
 
-        [Serializable] class LayerInfo { public string name; public string file; public bool visible = true; public float opacity = 1f; public int blend; }
+        [Serializable]
+        class LayerInfo
+        {
+            public string name; public string file; public bool visible = true; public float opacity = 1f; public int blend;
+            // Added with the Avatar Painter link; older files have none of these and load as plain paint layers.
+            public string id; public int source; public string mask;
+        }
 
         [Serializable]
         class ProjectInfo
@@ -58,6 +64,19 @@ namespace AviTools
             if (prop == null) return null;
             var tex = material.GetTexture(prop);
             string path = tex != null ? AssetDatabase.GetAssetPath(tex) : null;
+
+            // The Avatar Painter (Avi Creator Essentials) may have saved this material's layers more recently than
+            // Avi Tools did: then its layers are the ones to continue from.
+            string ownJson = !string.IsNullOrEmpty(path) ? Path.Combine(LayersDir(path), "layers.json") : null;
+            DateTime ownTime = ownJson != null && File.Exists(ownJson) ? File.GetLastWriteTimeUtc(ownJson) : DateTime.MinValue;
+            SharedStack theirs = null;
+            try { theirs = global::AviCreatorEssentials.AviToolsLink.FindNewerStack(material, prop, ownTime); }
+            catch (Exception e) { Debug.LogWarning("Avi Tools: couldn't read the Avatar Painter's projects.\n" + e.Message); }
+            if (theirs != null)
+            {
+                var linked = FromShared(material, prop, tex, theirs);
+                if (linked != null) return linked;
+            }
 
             if (!string.IsNullOrEmpty(path))
             {
@@ -100,16 +119,13 @@ namespace AviTools
                 foreach (var li in info.layers)
                 {
                     var layer = doc.NewLayer(li.name);
+                    if (!string.IsNullOrEmpty(li.id)) layer.id = li.id;
                     layer.visible = li.visible;
                     layer.opacity = li.opacity;
-                    layer.blend = (LayerBlend)li.blend;
-                    string file = Path.Combine(dir, li.file);
-                    if (File.Exists(file))
-                    {
-                        var img = new Texture2D(2, 2, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave };
-                        if (img.LoadImage(File.ReadAllBytes(file), false)) PaintEngine.FromSource(img, layer.rt);
-                        UnityEngine.Object.DestroyImmediate(img);
-                    }
+                    layer.blend = BlendModes.FromSaved(li.blend);
+                    layer.source = li.source >= 0 && li.source <= (int)LayerSource.Adjustment ? (LayerSource)li.source : LayerSource.Paint;
+                    LoadPixels(Path.Combine(dir, li.file), layer.rt);
+                    if (!string.IsNullOrEmpty(li.mask)) layer.mask = LoadMask(Path.Combine(dir, li.mask), doc.Width, doc.Height, layer.name);
                     doc.Layers.Add(layer);
                 }
                 doc.ActiveIndex = info.active;
@@ -123,12 +139,137 @@ namespace AviTools
             }
         }
 
+        /// <summary>Loads a layer PNG (gamma values, straight alpha) into a layer, scaled to fit.</summary>
+        internal static void LoadPixels(string file, RenderTexture rt)
+        {
+            if (string.IsNullOrEmpty(file) || !File.Exists(file)) return;
+            var img = new Texture2D(2, 2, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave };
+            if (img.LoadImage(File.ReadAllBytes(file), false)) PaintEngine.FromSource(img, rt);
+            UnityEngine.Object.DestroyImmediate(img);
+        }
+
+        /// <summary>Loads a grayscale layer mask PNG (red channel, white shows the layer), or null if there is none.</summary>
+        internal static RenderTexture LoadMask(string file, int width, int height, string name)
+        {
+            if (string.IsNullOrEmpty(file) || !File.Exists(file)) return null;
+            var img = new Texture2D(2, 2, TextureFormat.RGBA32, false, true) { hideFlags = HideFlags.HideAndDontSave };
+            RenderTexture mask = null;
+            if (img.LoadImage(File.ReadAllBytes(file), false))
+            {
+                img.filterMode = FilterMode.Bilinear;
+                mask = PaintEngine.NewMask(width, height, name + " mask");
+                var prev = RenderTexture.active;
+                Graphics.Blit(img, mask);
+                RenderTexture.active = prev;
+            }
+            UnityEngine.Object.DestroyImmediate(img);
+            return mask;
+        }
+
+        // ------------------------------------------------------------------ the Avatar Painter's copy of the layers
+
+        /// <summary>One layer of a stack saved by either painter, as the other one reads it.</summary>
+        public sealed class SharedLayer
+        {
+            public string id, name;
+            public LayerSource source;
+            public bool visible = true;
+            public float opacity = 1f;
+            public LayerBlend blend;
+            public string contentFile;   // full path of the pixels (PNG, gamma, straight alpha), or null
+            public string maskFile;      // full path of the mask (PNG, red channel), or null
+            public Color fillColor = Color.white;   // gamma, fill layers without a content file
+        }
+
+        /// <summary>A layer stack saved by either painter.</summary>
+        public sealed class SharedStack
+        {
+            public string dir;
+            public DateTime time;        // when it was saved (UTC)
+            public int width, height, active;
+            public readonly List<SharedLayer> layers = new List<SharedLayer>();
+        }
+
+        /// <summary>The layers Avi Tools saved for this material's texture, or null when it has none.</summary>
+        public static SharedStack ReadSaved(Material material, string property)
+        {
+            if (material == null || string.IsNullOrEmpty(property) || !material.HasProperty(property)) return null;
+            var tex = material.GetTexture(property);
+            string path = tex != null ? AssetDatabase.GetAssetPath(tex) : null;
+            if (string.IsNullOrEmpty(path)) return null;
+            string dir = LayersDir(path);
+            string json = Path.Combine(dir, "layers.json");
+            if (!File.Exists(json)) return null;
+            try
+            {
+                var info = JsonUtility.FromJson<ProjectInfo>(File.ReadAllText(json));
+                if (info == null || info.layers.Count == 0 || info.width <= 0 || info.height <= 0) return null;
+                if (!string.IsNullOrEmpty(info.property) && info.property != property) return null;
+                var stack = new SharedStack { dir = dir, time = File.GetLastWriteTimeUtc(json), width = info.width, height = info.height, active = info.active };
+                foreach (var li in info.layers)
+                    stack.layers.Add(new SharedLayer
+                    {
+                        id = li.id,
+                        name = li.name,
+                        source = li.source >= 0 && li.source <= (int)LayerSource.Adjustment ? (LayerSource)li.source : LayerSource.Paint,
+                        visible = li.visible,
+                        opacity = li.opacity,
+                        blend = BlendModes.FromSaved(li.blend),
+                        contentFile = string.IsNullOrEmpty(li.file) ? null : Path.Combine(dir, li.file),
+                        maskFile = string.IsNullOrEmpty(li.mask) ? null : Path.Combine(dir, li.mask),
+                    });
+                return stack;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"Avi Tools: couldn't read the layers in {dir}.\n{e.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>Builds a document from a stack the Avatar Painter saved.</summary>
+        static PaintDoc FromShared(Material material, string prop, Texture source, SharedStack stack)
+        {
+            var doc = new PaintDoc(material, prop, stack.width, stack.height, source);
+            foreach (var sl in stack.layers)
+            {
+                var layer = doc.NewLayer(string.IsNullOrEmpty(sl.name) ? doc.NextLayerName() : sl.name);
+                if (!string.IsNullOrEmpty(sl.id)) layer.id = sl.id;
+                layer.source = sl.source;
+                layer.visible = sl.visible;
+                layer.opacity = sl.opacity;
+                layer.blend = sl.blend;
+                if (!string.IsNullOrEmpty(sl.contentFile)) LoadPixels(sl.contentFile, layer.rt);
+                else if (sl.source == LayerSource.Fill) FillWith(layer.rt, sl.fillColor);
+                layer.mask = LoadMask(sl.maskFile, stack.width, stack.height, layer.name);
+                doc.Layers.Add(layer);
+            }
+            if (doc.Layers.Count == 0) { doc.Dispose(); return null; }
+            doc.ActiveIndex = stack.active;
+            // Land on a layer that can be painted, so the first stroke isn't refused.
+            if (!doc.Active.Editable)
+                for (int i = doc.Layers.Count - 1; i >= 0; i--)
+                    if (doc.Layers[i].Editable) { doc.ActiveIndex = i; break; }
+            doc.Composite();
+            return doc;
+        }
+
+        static void FillWith(RenderTexture rt, Color gamma)
+        {
+            var px = new Texture2D(1, 1, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave };
+            px.SetPixel(0, 0, gamma);
+            px.Apply(false);
+            PaintEngine.FromSource(px, rt);
+            UnityEngine.Object.DestroyImmediate(px);
+        }
+
         // ------------------------------------------------------------------ save
 
         static void WriteLayers(PaintDoc doc, string dir, ProjectInfo info)
         {
             Directory.CreateDirectory(dir);
             foreach (var old in Directory.GetFiles(dir, "layer_*.png")) File.Delete(old);
+            foreach (var old in Directory.GetFiles(dir, "mask_*.png")) File.Delete(old);
             info.property = doc.TextureProperty;
             info.width = doc.Width;
             info.height = doc.Height;
@@ -139,7 +280,17 @@ namespace AviTools
                 var l = doc.Layers[i];
                 string file = $"layer_{i}.png";
                 WritePng(l.rt, Path.Combine(dir, file));
-                info.layers.Add(new LayerInfo { name = l.name, file = file, visible = l.visible, opacity = l.opacity, blend = (int)l.blend });
+                string mask = null;
+                if (l.mask != null)
+                {
+                    mask = $"mask_{i}.png";
+                    WritePng(l.mask, Path.Combine(dir, mask));
+                }
+                info.layers.Add(new LayerInfo
+                {
+                    name = l.name, file = file, visible = l.visible, opacity = l.opacity, blend = (int)l.blend,
+                    id = l.id, source = (int)l.source, mask = mask,
+                });
             }
             File.WriteAllText(Path.Combine(dir, "layers.json"), JsonUtility.ToJson(info, true));
         }
@@ -258,6 +409,9 @@ namespace AviTools
                 AssetDatabase.SaveAssetIfDirty(material);
             }
             doc.Dirty = false;
+            // An open Avatar Painter session showing this material picks the new layers up.
+            try { global::AviCreatorEssentials.AviToolsLink.OnAviToolsSaved(material, doc.TextureProperty); }
+            catch (Exception e) { Debug.LogWarning("Avi Tools: couldn't update the Avatar Painter.\n" + e.Message); }
             return true;
         }
 

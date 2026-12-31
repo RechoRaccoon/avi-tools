@@ -225,21 +225,86 @@ Shader "Hidden/AviTools/Paint"
         return l;
     }
 
+    // Blend modes in gamma space, numbered like the Avatar Painter's (PaintEngine maps LayerBlend to these).
+    float BlendLum(float3 c) { return dot(c, float3(0.3, 0.59, 0.11)); }
+
+    float3 ClipColor(float3 c)
+    {
+        float l = BlendLum(c);
+        float n = min(c.r, min(c.g, c.b));
+        float x = max(c.r, max(c.g, c.b));
+        if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-5);
+        if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 1e-5);
+        return c;
+    }
+
+    float3 SetLum(float3 c, float l) { return ClipColor(c + (l - BlendLum(c))); }
+    float SatOf(float3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
+
+    float3 SetSat(float3 c, float s)
+    {
+        float mx = max(c.r, max(c.g, c.b));
+        float mn = min(c.r, min(c.g, c.b));
+        float range = mx - mn;
+        if (range <= 1e-5) return float3(0, 0, 0);
+        return (c - mn) * s / range;
+    }
+
+    float3 HardLight(float3 b, float3 s) { return lerp(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, s)); }
+
     float3 BlendColor(float3 b, float3 s)
     {
-        if (_Mode < 0.5) return s;                                          // normal
-        if (_Mode < 1.5) return b * s;                                      // multiply
-        if (_Mode < 2.5) return 1.0 - (1.0 - b) * (1.0 - s);                // screen
-        if (_Mode < 3.5) return lerp(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, b));   // overlay
-        return min(1.0, b + s);                                             // add
+        int mode = (int)(_Mode + 0.5);
+        if (mode == 1) return b * s;
+        if (mode == 2) return 1.0 - (1.0 - b) * (1.0 - s);
+        if (mode == 3) return HardLight(s, b);
+        if (mode == 4)
+        {
+            float3 d = lerp(((16.0 * b - 12.0) * b + 4.0) * b, sqrt(b), step(0.25, b));
+            return lerp(b - (1.0 - 2.0 * s) * b * (1.0 - b), b + (2.0 * s - 1.0) * (d - b), step(0.5, s));
+        }
+        if (mode == 5) return HardLight(b, s);
+        if (mode == 6) return min(b, s);
+        if (mode == 7) return max(b, s);
+        if (mode == 8)
+        {
+            float3 r = min(1.0, b / max(1.0 - s, 1e-5));
+            r = lerp(r, 0.0, step(b, 0.0));
+            return lerp(r, 1.0, step(1.0, s) * step(1e-5, b));
+        }
+        if (mode == 9)
+        {
+            float3 r = 1.0 - min(1.0, (1.0 - b) / max(s, 1e-5));
+            r = lerp(r, 0.0, step(s, 0.0));
+            return lerp(r, 1.0, step(1.0, b));
+        }
+        if (mode == 10) return min(1.0, b + s);
+        if (mode == 11) return max(0.0, b - s);
+        if (mode == 12) return abs(b - s);
+        if (mode == 13) return SetLum(SetSat(s, SatOf(b)), BlendLum(b));
+        if (mode == 14) return SetLum(SetSat(b, SatOf(s)), BlendLum(b));
+        if (mode == 15) return SetLum(s, BlendLum(b));
+        if (mode == 16) return SetLum(b, BlendLum(s));
+        if (mode == 17)
+        {
+            float3 t = b * float3(2, 2, 2) + float3(-1, -1, 0);
+            float3 u = s * float3(-2, -2, 2) + float3(1, 1, -1);
+            float3 r = t * dot(t, u) / max(t.z, 1e-4) - u;
+            return normalize(r) * 0.5 + 0.5;
+        }
+        return s;
     }
+
+    Texture2D _LayerMaskTex;
+    float _UseLayerMask;
 
     float4 frag_composite(v2f_img i) : SV_Target
     {
         float4 b = LoadColor(_MainTex, i.uv);
         float4 s = WithStroke(LoadColor(_LayerTex, i.uv), i.uv);
         s.a *= _Opacity;
-        float3 mixed = BlendColor(b.rgb, s.rgb);
+        if (_UseLayerMask > 0.5) s.a *= LoadMask(_LayerMaskTex, i.uv);
+        float3 mixed = saturate(BlendColor(b.rgb, s.rgb));
         float a = s.a + b.a * (1.0 - s.a);
         float3 c = s.a * (1.0 - b.a) * s.rgb + s.a * b.a * mixed + (1.0 - s.a) * b.a * b.rgb;
         return StoreColor(float4(a > 1e-5 ? c / a : 0.0, a));

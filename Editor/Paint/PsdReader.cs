@@ -314,6 +314,18 @@ namespace AviTools
                 case "scrn": return LayerBlend.Screen;
                 case "over": return LayerBlend.Overlay;
                 case "lddg": return LayerBlend.Add;
+                case "sLit": return LayerBlend.SoftLight;
+                case "hLit": return LayerBlend.HardLight;
+                case "dark": return LayerBlend.Darken;
+                case "lite": return LayerBlend.Lighten;
+                case "div ": return LayerBlend.ColorDodge;
+                case "idiv": return LayerBlend.ColorBurn;
+                case "fsub": return LayerBlend.Subtract;
+                case "diff": return LayerBlend.Difference;
+                case "hue ": return LayerBlend.Hue;
+                case "sat ": return LayerBlend.Saturation;
+                case "colr": return LayerBlend.Color;
+                case "lum ": return LayerBlend.Luminosity;
                 default: return LayerBlend.Normal;
             }
         }

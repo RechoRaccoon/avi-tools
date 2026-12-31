@@ -146,7 +146,8 @@ namespace AviTools
             var tmp = m_CompB;
             foreach (var layer in Layers)
             {
-                if (!layer.visible) continue;
+                // Adjustment layers from the Avatar Painter work on the pixels below them and are only drawn there.
+                if (!layer.visible || layer.source == LayerSource.Adjustment) continue;
                 bool stroke = m_InStroke && layer == m_StrokeLayer;
                 PaintEngine.CompositeLayer(acc, tmp, Args(layer, stroke));
                 (acc, tmp) = (tmp, acc);
@@ -159,6 +160,7 @@ namespace AviTools
             layer = layer.rt,
             opacity = layer.opacity,
             blend = layer.blend,
+            mask = layer.mask,
             stroke = withStroke ? m_Stroke : null,
             strokeColor = m_StrokeColor,
             strokeOpacity = m_StrokeOpacity,
@@ -178,6 +180,13 @@ namespace AviTools
 
         public void BeginStroke(Color color, float opacity, bool erase)
         {
+            if (!Active.Editable)
+            {
+                // Fill, image and adjustment layers come from the Avatar Painter and are edited there.
+                m_InStroke = false;
+                LockedLayerNotice(Active);
+                return;
+            }
             m_InStroke = true;
             m_StrokeLayer = Active;
             m_StrokeColor = color;
@@ -216,6 +225,18 @@ namespace AviTools
             Dirty = true;
             NotifyChanged();
             return PaintHistory.PixelStep(this, layer, rect, before, after);
+        }
+
+        static double s_LastNotice;
+
+        internal static void LockedLayerNotice(PaintLayer layer)
+        {
+            if (EditorApplication.timeSinceStartup - s_LastNotice < 2) return;
+            s_LastNotice = EditorApplication.timeSinceStartup;
+            string msg = $"\"{layer.name}\" ({(layer.SourceNote ?? "masked layer").ToLowerInvariant()}) comes from the Avatar Painter. " +
+                         "Pick or add a paint layer, or change this one in Tools > Avi Creator Essentials > Avatar Painter.";
+            if (SceneView.lastActiveSceneView != null) SceneView.lastActiveSceneView.ShowNotification(new GUIContent(msg), 3);
+            else Debug.Log("Avi Tools: " + msg);
         }
 
         public void CancelStroke()

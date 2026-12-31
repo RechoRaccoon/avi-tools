@@ -113,7 +113,8 @@ namespace AviTools
             if (m_List.selectedIndex != display) m_List.SetSelectionWithoutNotify(new[] { display });
             m_Blend.SetValueWithoutNotify(doc.Active.blend);
             m_Opacity.SetValueWithoutNotify(Mathf.RoundToInt(doc.Active.opacity * 100f));
-            m_Merge.SetEnabled(doc.ActiveIndex > 0);
+            m_Merge.SetEnabled(doc.ActiveIndex > 0 && doc.Active.Editable && doc.Active.mask == null &&
+                               doc.Layers[doc.ActiveIndex - 1].Editable && doc.Layers[doc.ActiveIndex - 1].mask == null);
             m_Delete.SetEnabled(doc.Layers.Count > 1);
         }
 
@@ -213,7 +214,11 @@ namespace AviTools
             eye.userData = layer;
             eye.image = Icons.BuiltIn(layer.visible ? "animationvisibilitytoggleon" : "animationvisibilitytoggleoff");
             row.Q<Image>("thumb").image = layer.rt;
-            row.Q<Label>("name").text = layer.name;
+            var note = layer.SourceNote ?? (layer.mask != null ? "Masked" : null);
+            var nameLabel = row.Q<Label>("name");
+            nameLabel.text = note != null ? $"{layer.name}  ({note.ToLowerInvariant()})" : layer.name;
+            nameLabel.tooltip = note != null ? "From the Avatar Painter (Avi Creator Essentials). " +
+                (layer.Editable ? "Its mask is changed there." : "Change it there; it can't be painted here.") : null;
             row.Q<TextField>("rename").userData = layer;
             row.style.opacity = layer.visible ? 1f : 0.55f;
         }

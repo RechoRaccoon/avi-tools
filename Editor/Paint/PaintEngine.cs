@@ -63,6 +63,8 @@ namespace AviTools
             public static readonly int StrokeMode = Shader.PropertyToID("_StrokeMode");
             public static readonly int Opacity = Shader.PropertyToID("_Opacity");
             public static readonly int Mode = Shader.PropertyToID("_Mode");
+            public static readonly int LayerMaskTex = Shader.PropertyToID("_LayerMaskTex");
+            public static readonly int UseLayerMask = Shader.PropertyToID("_UseLayerMask");
             public static readonly int SrcIsData = Shader.PropertyToID("_SrcIsData");
         }
 
@@ -189,6 +191,7 @@ namespace AviTools
             public RenderTexture layer;
             public float opacity;
             public LayerBlend blend;
+            public RenderTexture mask;      // optional layer mask (white shows the layer)
             public RenderTexture stroke;
             public Color strokeColor;
             public float strokeOpacity;
@@ -200,12 +203,17 @@ namespace AviTools
             var m = Mat;
             m.SetTexture(Id.LayerTex, a.layer);
             m.SetFloat(Id.Opacity, a.opacity);
-            m.SetFloat(Id.Mode, (float)a.blend);
+            m.SetFloat(Id.Mode, BlendShaderMode(a.blend));
+            m.SetTexture(Id.LayerMaskTex, a.mask != null ? a.mask : (Texture)Texture2D.whiteTexture);
+            m.SetFloat(Id.UseLayerMask, a.mask != null ? 1f : 0f);
             m.SetTexture(Id.StrokeTex, a.stroke != null ? a.stroke : (Texture)Texture2D.blackTexture);
             m.SetColor(Id.StrokeColor, a.strokeColor);
             m.SetFloat(Id.StrokeOpacity, a.strokeOpacity);
             m.SetFloat(Id.StrokeMode, a.stroke != null ? a.strokeMode : 0);
         }
+
+        /// <summary>The shader's number for a blend mode (the Avatar Painter's numbering).</summary>
+        static float BlendShaderMode(LayerBlend b) => BlendModes.ToEssentials(b);
 
         /// <summary>dst = src with the layer blended on top.</summary>
         public static void CompositeLayer(RenderTexture below, RenderTexture dst, in LayerBlendArgs a)

@@ -181,6 +181,27 @@ namespace AviTools
             Rebind();
         }
 
+        /// <summary>
+        /// Opens an open document again from what was saved, after the Avatar Painter saved this material's layers.
+        /// A document with unsaved paint is left alone (saving it later keeps its own layers). Returns true when it
+        /// was reopened.
+        /// </summary>
+        public static bool Reload(Material m)
+        {
+            var doc = Find(m);
+            if (doc == null || doc.Dirty || doc.InStroke) return false;
+            bool wasActive = s_Active == m;
+            PaintHistory.Forget(doc);
+            s_Docs.Remove(m);
+            doc.Dispose();
+            var fresh = ProjectIO.Open(m);
+            if (fresh != null) s_Docs[m] = fresh;
+            if (wasActive && fresh == null) s_Active = null;
+            Rebind();
+            ActiveChanged?.Invoke();
+            return fresh != null;
+        }
+
         /// <summary>Closes a document, dropping unsaved changes, and shows the material's own texture again.</summary>
         public static void Close(PaintDoc doc)
         {
