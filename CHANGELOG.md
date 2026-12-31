@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0
+
+- **Avi Creator Essentials is part of Avi Tools now.** Every Avi Creator Essentials tool (Avatar Painter, Bone Posing, Outline & Optimize, Bake Shaders for Quest, Mute Toggle, Copy Pose, Ear Shaper, Tail Shaper, Polygon Hider, Flatten Material, Bake Local Pos to UV, Fill Mask Shape) comes with Avi Tools, in the same menus as before. One package and one update button.
+  - **Your work carries over.** Avatar Painter projects, templates and recovery copies, settings, poses, brushes, baked textures and the shaper settings saved next to meshes all open as before: the tools keep the same file locations and the same script IDs, so saved settings assets still find their scripts.
+  - **The old package is removed for you.** The Creator Companion removes Avi Creator Essentials when Avi Tools is added. For Git URL and copied-folder installs, Avi Tools offers to remove it (also under **Tools › Avi Tools › Remove Old Avi Creator Essentials…**).
+- **Shared layers between the Avatar Painter and the Scene view painting.** Opening a material in either one continues from whichever saved its layers last, with the same layers (not a flattened texture). Saving in one updates the other if it's open, and asks first when that one has unsaved changes on the material.
+  - The Scene view painting shows the Avatar Painter's fill and image layers and layer masks, and lists adjustment layers. These are edited in the Avatar Painter, and their settings survive edits in the Scene view.
+  - The Scene view painting gets the Avatar Painter's blend modes: Soft Light, Hard Light, Darken, Lighten, Color Dodge, Color Burn, Subtract, Difference, Hue, Saturation, Color and Luminosity. Imported Photoshop files keep these modes too.
+- **Fixed: wrong colors in Blender and in exported FBX files.** Material tints were passed to Blender as sRGB values where Blender expects linear ones, so every tinted part (hair tinted brown, for example) came out much lighter and washed out. Colors are converted now, and tints are applied to the texture itself, because the FBX exporter dropped a tint wired between the texture and the material.
+- **Blender materials look like Poiyomi and other toon shaders.**
+  - Toon materials are rendered with their real shader in Unity, in even light, so the texture Blender gets has the color adjustments, hue shifts, decals, RGB masks, matcaps and rim light Poiyomi or lilToon draw. Glow is baked to its own emission texture.
+  - In the opened scene they are shaded as toon (a soft two-tone light step, no shine) in Material Preview and EEVEE, with a matte Principled BSDF for Cycles.
+  - Outlines are drawn too, as an inverted shell (Solidify modifier) in each material's outline color and width.
+  - The FBX stays clean: plain meshes and a simple material with the texture.
+
 ## 0.25.1
 
 - **Fixed: objects under the avatar couldn't be moved.** Scene Posing's "Keep clothing in sync" ran every editor frame, even when you weren't posing. It snapped every armature under the avatar that has its own Hips bone (an outfit, or a prop such as a bunny tail with its own armature) back onto the body's bones. Dragging such an object changed its transform, but the mesh stayed where it was, and undo or a hierarchy change re-recorded the offset, so things jumped to places you never put them. Clothing now only follows the body while the Bone Posing tool is active or the Animation window is previewing or recording, and the offsets are taken fresh from where everything is each time that starts.

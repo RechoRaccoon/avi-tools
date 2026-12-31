@@ -1,10 +1,11 @@
-# Avi Creator Essentials
+# Avi Tools
 
-Unity editor tools for VRChat avatar creators:
+Unity editor tools for VRChat avatar creators. **Avi Creator Essentials is part of Avi Tools now**: one package, one repository, every tool from both.
 
-- **Avatar Painter**: paint textures directly on your avatar in 3D or on the flat texture in 2D, with layers, masks, emission painting and no visible seams.
+- **Scene view tools** (the Avi Tools toolbar in the Scene view): paint straight onto the avatar with layers, fill parts, select linked polygons to mask painting, pose the armature with blendshapes, weight paint clothing from the body, fix Poiyomi outlines, make Quest compatible variants with matching outlines, check upload size and Quest limits, open the avatar in Blender and export it as an FBX.
+- **Avatar Painter**: paint textures directly on your avatar in 3D or on the flat texture in 2D, with layers, masks, emission painting and no visible seams. It shares its layers with the Scene view painting.
 - **Bone Posing**: Blender-style bones drawn over your avatar in the Scene view. Click a bone, rotate it, and record it with Unity's Animation window.
-- **Outline & Optimize**: add a toon outline to any avatar (any shader, Quest included) and shrink its textures.
+- **Outline & Optimize**, **Bake Shaders for Quest**, **Mute Toggle**, **Copy Pose**, **Ear Shaper**, **Tail Shaper** and **Polygon Hider** (all under **Tools › Avi Creator Essentials**, as before).
 
 Made for the VRChat Creator Companion's Unity version (2022.3) with the Built-in Render Pipeline. It works with Poiyomi, lilToon, Standard and most other avatar shaders.
 
@@ -12,22 +13,49 @@ Made for the VRChat Creator Companion's Unity version (2022.3) with the Built-in
 
 Pick one:
 
-- **VRChat Creator Companion (recommended, easiest to update):** open the [listing page](https://rechoraccoon.github.io/Avi-Creator-Essentials-Unity-Plugin/) and press **Add to VRChat Creator Companion**. Then, in the VCC, open your project's *Manage Project* page and add **Avi Creator Essentials**.
+- **VRChat Creator Companion (recommended, easiest to update):** open the [listing page](https://rechoraccoon.github.io/avi-tools/) and press **Add to VRChat Creator Companion**. Then, in the VCC, open your project's *Manage Project* page and add **Avi Tools**.
 - **Package Manager:** Window › Package Manager › **+** › *Add package from git URL…* and paste:
   ```
-  https://github.com/RechoRaccoon/Avi-Creator-Essentials-Unity-Plugin.git
+  https://github.com/RechoRaccoon/avi-tools.git
   ```
-- **Download:** grab the zip from [Releases](https://github.com/RechoRaccoon/Avi-Creator-Essentials-Unity-Plugin/releases), unzip it, and drag the folder into your project's `Assets` folder.
+- **Download:** grab the zip from [Releases](https://github.com/RechoRaccoon/avi-tools/releases), unzip it, and drag the folder into your project's `Assets` folder.
 
 Everything is editor-only, so it never ends up in an avatar upload.
 
+### Coming from Avi Creator Essentials
+
+Install Avi Tools and the old Avi Creator Essentials package goes away:
+
+- **VCC:** adding Avi Tools removes Avi Creator Essentials from the project for you.
+- **Git URL or a copied folder:** Avi Tools offers to remove the old package the first time Unity loads it (or use **Tools › Avi Tools › Remove Old Avi Creator Essentials…**).
+
+Nothing you made is lost. Painting projects (the `AviCreatorEssentialsProjects` folder next to `Assets`), templates and recovery copies, your settings, poses, brushes and baked textures (`Assets/Avi Creator Essentials Data`), and the Ear Shaper, Tail Shaper and Polygon Hider settings saved next to your meshes all keep working, because Avi Tools reads them the same way the old package did. The menus are where they were: **Tools › Avi Creator Essentials** and right-click › **Avi Creator Essentials**.
+
 ### Updating
 
-The tool checks GitHub once a day. When a new version is out, an **Update** button appears in the painter's toolbar (and at the bottom of the Viewport section). What it does depends on how you installed:
+Avi Tools checks GitHub once a day. When a new version is out, an **Update** button appears in the Avatar Painter's toolbar (and at the bottom of the Viewport section). What it does depends on how you installed:
 
-- **VCC:** press the update arrow next to Avi Creator Essentials on your project's *Manage Project* page.
+- **VCC:** press the update arrow next to Avi Tools on your project's *Manage Project* page.
 - **Git URL:** the button updates it for you.
 - **Manual copy:** the button offers to switch you to the VCC listing, so future updates are one click.
+
+## Painting in both painters (shared layers)
+
+The Avatar Painter window and the Scene view painting work on the same layers. Paint a material in one, save, and open it in the other: you continue with the same layer stack, not a flattened picture.
+
+- Each painter keeps its own save (Avatar Painter projects in `AviCreatorEssentialsProjects`, the Scene view painting in a `texture.layers~` folder next to the texture it saves). When you open a material, the painter takes whichever of the two was saved last.
+- When both are open, saving in one updates the other. If the other one has unsaved changes on that material, it asks before replacing them.
+- Layers keep their identity in both. The Scene view painting shows the Avatar Painter's **fill** and **image** layers and **layer masks** as they look, and lists **adjustment** layers without drawing them. You can hide, reorder, rename and change the opacity and blend mode of any layer there, but fill, image and adjustment layers are only edited in the Avatar Painter. Their settings come back untouched when you open the material in the Avatar Painter again.
+- Both painters have the same blend modes.
+
+## Open in Blender / Export FBX
+
+In the Avi Tools panel's Optimizer section, **Open in Blender** builds the avatar in a new Blender scene and **Export FBX** saves it as an FBX. Materials are made to look like they do in Unity:
+
+- Colors and tints come across exactly. Unity's colors are converted to the linear values Blender expects, and a tint is applied to the texture itself, so the FBX keeps it too.
+- Toon shaders (Poiyomi, lilToon, UTS, VRChat Toon Standard) are rendered with their own shader in Unity, in even light, into the texture Blender gets. That way color adjustments, hue shifts, decals, RGB masks, matcaps and rim light all show up. Emission is baked to its own texture.
+- In the opened Blender scene, toon materials are shaded like a toon shader in Material Preview and EEVEE: a soft two-tone light step and no shine. Outlines are added as an inverted shell (a Solidify modifier named *Outline*) in the outline's color and size. Cycles uses a matte Principled BSDF.
+- The FBX gets plain meshes and a simple material with the texture, so it imports cleanly anywhere.
 
 ## Ear Shaper
 
@@ -232,4 +260,4 @@ The painter follows Unity's light or dark skin by default. Use the half-circle b
 
 ## License
 
-GPL-3.0. See [LICENSE.md](LICENSE.md).
+GPL-3.0. See [LICENSE](LICENSE).
